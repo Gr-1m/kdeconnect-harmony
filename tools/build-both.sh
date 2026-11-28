@@ -43,7 +43,7 @@ deploy_one() {
   HDC_TARGET="$target" bash tools/launch-app.sh
 }
 
-deploy_one "双折叠" "$FOLDABLE"
+# deploy_one "双折叠" "$FOLDABLE"
 deploy_one "平板" "$TABLET"
 deploy_one "手机" "$PHONE"
 echo "[OK] 三实例部署完成：$FOLDABLE / $TABLET / $PHONE"
