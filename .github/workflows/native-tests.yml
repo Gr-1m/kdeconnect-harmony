@@ -14,7 +14,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # run.sh 内含 `cargo fmt --check` 与 `cargo clippy -D warnings`；
+      # dtolnay/rust-toolchain 默认 minimal profile **不含** fmt/clippy ⇒ 必须显式声明，
+      # 否则 CI 在「全 Rust native 门禁」一步直接失败（2026-11-27 起连续红）。
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - name: Rust 单元测试（kdc_core）
         run: cargo test --manifest-path entry/src/main/cpp/rust/kdc_core/Cargo.toml
       - name: 全 Rust native 门禁（unit + stack E2E + NAPI check）
