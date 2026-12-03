@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2026 KDE Connect HarmonyOS contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
-import native from 'libkdeconnect_napi.so';
-import { NetConfig, CertPair, NetEvent } from 'libkdeconnect_napi.so';
+import { KcBridge, NetConfig, CertPair, NetEvent } from '../net/KcBridge';
+import { EXPECTED_CONTRACT_VERSION, contractVersionOk } from '../common/ContractVersion';
+import { setEventLogSink } from '../common/EventKind';
+import { formatKcError } from '../common/KcError';
+import { fileLocationOf } from '../model/PayloadLogic';
 import { util } from '@kit.ArkTS';
 import { preferences } from '@kit.ArkData';
-import { Context, abilityAccessCtrl, Permissions } from '@kit.AbilityKit';
+import { Context, abilityAccessCtrl, common, Permissions, bundleManager } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { display, SymbolGlyphModifier, promptAction } from '@kit.ArkUI';
+import { display, LengthMetrics, SymbolGlyphModifier, promptAction } from '@kit.ArkUI';
 import { HdsTabs, HdsTabsController, hdsMaterial, HdsNavigation, HdsNavigationTitleMode, ScrollEffectType, HdsNavigationMenuContentOptions, HdsNavigationMenuItemOptions, HdsNavigationTitleBarOptions, HdsSideBar } from '@kit.UIDesignKit';
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import deviceInfo from '@ohos.deviceInfo';
 import { PacketRouter, RouterCallbacks } from '../net/PacketRouter';
 import { PluginBase } from '../plugins/PluginBase';
-import { PluginEvent } from '../plugins/PluginEvent';
+import { NotificationCancelPayload, PluginEvent, ShareBatchPayload } from '../plugins/PluginEvent';
+import { PeerNotificationPublisher } from '../common/PeerNotificationPublisher';
 import { PluginRegistry } from '../plugins/PluginRegistry';
 import { PluginHost } from '../plugins/PluginHost';
 import { PingPlugin } from '../plugins/PingPlugin';
@@ -29,27 +33,26 @@ import { MousepadInputPipeline, MousepadButton } from '../plugins/MousepadInput'
 import { NotificationPlugin } from '../plugins/NotificationPlugin';
 import { NotificationItem } from '../model/NotificationModels';
 import { NotificationStore } from '../common/NotificationStore';
-import { DeviceItem, BatteryItem } from '../model/DeviceModels';
-import { PayloadTransfer } from '../model/PayloadModels';
+import { DeviceItem, BatteryItem, RememberedDevice } from '../model/DeviceModels';
+import { PayloadTransfer, PayloadBatch } from '../model/PayloadModels';
 import { MprisSnapshot } from '../model/MprisModels';
 import { TrustedDevice } from '../model/TrustModels';
 import { TrustStore } from '../common/TrustStore';
 import { PayloadHistory } from '../common/PayloadHistory';
 import { PayloadDetailDialog } from '../components/PayloadDetailDialog';
 import { PairConfirmDialog } from '../components/PairConfirmDialog';
+import { DeviceInfoDialog } from '../components/DeviceInfoDialog';
 import { RunCommandDialog } from '../components/RunCommandDialog';
 import { MprisDialog } from '../components/MprisDialog';
-import { ReceivedFilesDialog } from '../components/ReceivedFilesDialog';
 import { RemoteInputDialog } from '../components/RemoteInputDialog';
 import { NotificationList } from '../components/NotificationList';
 import { NotificationHelper } from '../common/NotificationHelper';
 import { NetworkWatcher } from '../common/NetworkWatcher';
 import { colorModeOf, languageOf, LANG_SYSTEM, THEME_FOLLOW_SYSTEM, systemDeviceName } from '../common/AppSettings';
 import { DevicesTab } from '../components/DevicesTab';
-import { DrawerOverlay } from '../components/DrawerOverlay';
 import { SideBarPanelHost } from '../components/SideBarPanelHost';
 import { FilesTab } from '../components/FilesTab';
-import { SettingsTab } from '../components/SettingsTab';
+import { SettingsTab, PluginSwitchRow } from '../components/SettingsTab';
 import { LogsTab } from '../components/LogsTab';
 import { PairSession } from '../state/PairSession';
 import { PluginEventBus } from '../state/PluginEventBus';
@@ -67,17 +70,9 @@ interface TabDef {
   label: ResourceStr;
 }
 
-// 连接/配对会话超时（毫秒）：TCP+TLS 建连 20s；配对请求等对端确认 45s
-// （对端 KDE PairingHandler::pairingTimeoutMsec 也是 30s：本侧必须留更长，
-//  否则用户还在点对端通知时本侧就先判失败。见 MSG65 §2）
-const CONNECT_TIMEOUT_MS: number = 20000;
-const PAIR_TIMEOUT_MS: number = 45000;
-// 抽屉收起态最多显示的已连接设备数（超出才出现「展开 ⌄」）
-const DRAWER_DEVICE_CAP: number = 2;
-// 抽屉面板宽度上限（vp）：大屏上 78% 会撑成一条巨板，故夹住
-const DRAWER_WIDTH_LIMIT: ConstraintSizeOptions = { maxWidth: 360 };
-// 一次最多选几个文件发送（用户 2026-09-18 拍板改为多选；上限取值与系统文件选择器常见上限一致）
-const MAX_PICK_FILES: number = 9;
+// 注：超时/抽屉容量/选文件上限等常量已各归其模块
+// （PairSession.ets 的超时、DrawerOverlay.ets 的 DRAWER_DEVICE_CAP、
+//  DeviceActionController.ets 的 MAX_PICK_FILES），本文件不再重复定义。
 
 // 注（CodeArts MSG45 §1 授权清理）：`code=110` 有界重试已按裁定 #15 撤除，它遗留下的
 // `SendJob.attempt` 字段与 `PAYLOAD_ERR_HANDSHAKE_TIMEOUT` / `MAX_SEND_ATTEMPT` 两个常量在此删除 ——
@@ -108,8 +103,14 @@ struct Index {
   @State isLandscape: boolean = false;
   // 并排侧栏模式：**仅横屏宽屏**（左侧栏常驻 30%）；竖屏（含平板竖屏）一律走汉堡 + 抽屉
   @State sideBySide: boolean = false;
+  // S2 §3.5：接收文件自动保存开关。真源放在 AppStorage，供「文件页侧边栏」的开关（面板被 HdsSideBar 缓存）双向绑定；
+  // 页面 @Watch 负责同步到控制器（运行时门控）并持久化到 Preferences。
+  @StorageLink('autoSaveFiles') @Watch('onAutoSaveFilesChanged') autoSaveFiles: boolean = true;
+  // 记住的设备详情弹窗（点击 remembered 列表行触发）
+  @State rememberedDetail: RememberedDevice | undefined = undefined;
   @State immersiveSupported: boolean = false;
   @State deviceController: DeviceController = new DeviceController();
+  @State drawerSectionByTab: number[] = [0, 0, 0, 0];
   private actionController: DeviceActionController = new DeviceActionController();
   // 连接/配对会话状态机（阶段 2 拆分 ⇒ state/PairSession.ets）：状态与副作用分离，本页只装配 + 转发 + 渲染。
   //   stage: connecting=连接中（**只有 toast，不弹模态**）；prompt=配对确认弹窗（两侧共用，显示验证码）；
@@ -129,6 +130,8 @@ struct Index {
   // 通知读取（阶段4 方向C / A2）：store 由**页面持有**（插件只上抛类型化事件，不持 UI 状态）。
   // 会话内存储、不持久化、每设备上限 50 条（见 common/NotificationStore.ets）。
   private notificationStore: NotificationStore = new NotificationStore();
+  // N2：对端通知 → 系统通知栏（发布/取消；Kit 调用集中在 Publisher 内）
+  private peerNotifier: PeerNotificationPublisher = new PeerNotificationPublisher();
   // 顶部临时提示（连接中/连接成功/连接失败/配对成功…）
   @State noticeKey: string = '';
   // 手机窄屏侧栏抽屉：**必须在根 Stack（全屏）渲染**——放在内容区会因 padding(16) 内缩，
@@ -141,6 +144,8 @@ struct Index {
   @State sideDiscovered: DeviceItem[] = [];
   // 拉开/收起抽屉时同步一次（用户拉开抽屉 = 本次要修的场景）
   @State @Watch('onDrawerStateChanged') drawerOpen: boolean = false;
+  // 平板 Embed 下侧栏是否由用户主动收起；用于区分 HdsSideBar 的内部回写。
+  private sidebarUserClosed: boolean = false;
   // 抽屉里「展开 ⌄」只用于**已连接设备列表**（对齐参考稿「我的产品」：先露前几个，点开看全部）
   @State drawerExpanded: boolean = false;
   private noticeTimerId: number = -1;
@@ -186,6 +191,16 @@ struct Index {
     { label: $r('app.string.tab_logs') }
   ];
 
+  // 构建计数（V2 试点硬指标取证点；每 20 次一行）
+  private pageBuilds: number = 0;
+
+  onDidBuild(): void {
+    this.pageBuilds++;
+    if (this.pageBuilds > 0) {
+      console.info(`KDC builds page=${this.pageBuilds}`);
+    }
+  }
+
   async aboutToAppear(): Promise<void> {
     this.initImmersiveMaterial();
     this.detectScreenWidth();
@@ -200,6 +215,11 @@ struct Index {
     }
     const ctx: Context = hostCtx;
 
+    // N2：系统通知栏发布器（授权只请求一次；插件开关关 ⇒ 不发）
+    this.peerNotifier.setContext(ctx as common.UIAbilityContext);
+    this.peerNotifier.logStore = this.notify.logStore;
+    this.peerNotifier.pluginEnabled = (): boolean => this.settingsController.isPacketEnabled('kdeconnect.notification');
+
     let deviceId: string = '';
     let certPem: string = '';
     let keyPem: string = '';
@@ -208,24 +228,9 @@ struct Index {
       deviceId = String(await pref.get('deviceId', ''));
       // 已接收文件历史：跨重启保留（与应用设置同一个 Preferences 库）
       this.payloadController.history = await PayloadHistory.load(ctx);
-      // 回灌到 payloads：文件页的「历史记录」分区直接读 payloads，不回灌则重启后历史为空
-      // （2026-09-17 用户实测「历史文件只有一条」——发送记录既没入库也没回灌）。
-      // 注意：历史条目一律置 settled=true —— 它们是**已结束**的旧记录，spool 早被清理，
-      // 否则会被归到「收到的文件（待处置）」并诱使用户点「保存」而必然失败。
-      this.payloadController.payloads = this.payloadController.history.map((h: PayloadTransfer): PayloadTransfer => {
-        const settledHist: PayloadTransfer = {
-          transferId: h.transferId,
-          deviceId: h.deviceId,
-          direction: h.direction,
-          state: h.state,
-          fileName: h.fileName,
-          size: h.size,
-          bytesDone: h.bytesDone,
-          filePath: h.filePath,
-          settled: true
-        };
-        return settledHist;
-      });
+      // 【MSG217 现象 A】**不再**把 history 播种进 payloads：native 的 payloadTransferId 重启后从头计数，
+      // 播种会让新传输（tid=1/2…）撞上旧历史条目并继承其 settled=true ⇒ 自动保存被整段跳过。
+      // 历史只由「历史记录」分区直接读 controller.history（见 FilesTab）。
       certPem = String(await pref.get('certPem', ''));
       keyPem = String(await pref.get('keyPem', ''));
       // 设备名称：用户改过就用用户的；没改过 → 读**系统设备名称**（设置→关于本机→设备名称，回退市场名/型号）
@@ -236,6 +241,10 @@ struct Index {
       }
       this.settingsController.themeMode = parseInt(String(await pref.get('themeMode', '0')), 10) || THEME_FOLLOW_SYSTEM;
       this.settingsController.language = String(await pref.get('language', LANG_SYSTEM));
+      this.autoSaveFiles = String(await pref.get('autoSaveFiles', '1')) === '1';
+      // P1-3：插件默认开关的用户覆盖（单键 JSON；坏数据由 parsePluginOverrides 忽略 ⇒ 回落契约默认）
+      this.settingsController.loadPluginOverrides(String(await pref.get('pluginEnabled', '')));
+      this.settingsController.autoSaveFiles = this.autoSaveFiles;
       // AP-3：信任设备（含旧的 rememberedDevices 一次性迁移）—— 经 DeviceController.rehydrateTrust 统一处理
       const loaded: TrustedDevice[] = await TrustStore.load(ctx);
       this.deviceController.rehydrateTrust(loaded);
@@ -249,7 +258,7 @@ struct Index {
 
     if (deviceId.length < 32 || certPem === '' || keyPem === '') {
       deviceId = util.generateRandomUUID().replace(/-/g, '');
-      const cert: CertPair = native.generateCert(deviceId);
+      const cert: CertPair = KcBridge.generateCert(deviceId);
       certPem = cert.certPem;
       keyPem = cert.keyPem;
       try {
@@ -269,8 +278,24 @@ struct Index {
 
     const self = this;
     try {
-      native.init((event: NetEvent): void => {
+      // 【事件顺序不变量（P0-A3）】native 的事件回调是 async 但**我们不 await**：派发路径
+      // `handleEvent → PayloadController.handlePayloadTransfer → 插件` **全程同步**，异步只出现在
+      // 「发射后不管」的 IO（自动保存/导出/相册/剪贴板），其结果由幂等护栏收口：
+      //   · 迟到事件不得改写终态（`late event ignored`，见 PayloadController）
+      //   · 丢弃优先于保存（`save aborted: … discarded`）
+      // ⇒ 因此**不引入串行队列**（参考库 docs1111/02 §12-6 自认其 R5 未解决，此处给出我们的结论与护栏）。
+      // 回归用例：`PayloadController.test.ets` 的 lateProgress/lateCancelled/bytesDone/duplicateFinished/saveAfterDiscard。
+      // B-1 生产切换（MSG279 §2 批准）：走 kind 通道（`setOnEvent` 解码 18 项 kind → 类型化事件）。
+      // 与 `init` **运行期二选一**（native 单次注册）⇒ 回滚 = 把本行改回 `KcBridge.init(...)` 即可（类型化通道代码保留）。
+      KcBridge.setDecodedListener((event: NetEvent): void => {
         self.deviceController.handleEvent(event);
+        // 侧栏数据是 AppStorage 快照；设备状态变化后必须主动刷新，
+        // 否则平板常驻侧栏（不经过 onDrawerStateChanged）永远是空列表。
+        const t: string = event.type ?? '';
+        if (t === 'deviceDiscovered' || t === 'connected' || t === 'disconnected'
+          || t === 'deviceLost' || t === 'pairingRequest') {
+          self.syncSideBarLists();
+        }
       });
     } catch (e) {
       this.status = 'init failed: ' + (e instanceof Error ? e.message : 'unknown');
@@ -294,6 +319,8 @@ struct Index {
     this.pluginHost = new PluginHost(this.pluginRegistry, (m: string): void => {
       this.notify.log(m);
     });
+    // P1-3：插件默认开关接入「发出」门禁（契约键判定；不动能力广告）
+    this.pluginHost.setPacketEnabledFn((pkt: string): boolean => this.settingsController.isPacketEnabled(pkt));
     const callbacks: RouterCallbacks = {
       onPairRequest: (id: string, ts: number): void => {
         // 对端发起：交给状态机（内含"双方同时发起"race 检测）；验证码由页面算好写入（字段约定）。
@@ -317,6 +344,12 @@ struct Index {
       (msg: string): void => {
         this.notify.log(msg);
       }, callbacks);
+    // B-2：配对原语的 native 实现（router 只做协议状态机，帧由 native 构造）
+    if (this.router !== undefined) {
+      this.router.pairAccept = (deviceId: string): boolean => KcBridge.acceptPair(deviceId);
+      this.router.pairReject = (deviceId: string): boolean => KcBridge.rejectPair(deviceId);
+      this.router.pairRequest = (deviceId: string, ts: number): boolean => KcBridge.requestPair(deviceId, ts);
+    }
     // 阶段 2 接线：把会话状态机的副作用接回页面既有实现（状态机自身不碰 I/O/UI/持久化）。
     this.pairSession.onLog = (m: string): void => { this.notify.log(m); };
     this.pairSession.onNotice = (kind: string, detail: string, isError: boolean, code: number): void => {
@@ -328,19 +361,21 @@ struct Index {
       if (this.router === undefined) {
         return false;
       }
+      // B-2：三条路径都经 router 的原语 seam（Index 只负责装配，不拼 body）
       if (!pair) {
         this.router.rejectPair(id);
         return true;
       }
       if (withTs) {
-        // 用状态机里**固定**的时间戳（弹窗打开时确定）——保证与展示的验证码一致
+        // 本侧发起：带弹窗固定 timestamp 的请求帧（native `requestPair(deviceId)` 自选 ts ⇒ 验证码会不一致，
+        // 待 native 提供 `requestPair(deviceId, timestamp)` 后改走 seam；见 PacketRouter.requestPair 注释）
         return this.router.requestPair(id, this.pairSession.timestamp);
       }
       return this.router.acceptPair(id);
     };
     this.pairSession.connectToPeer = (id: string, name: string, host: string, port: number): boolean => {
       try {
-        native.connectToPeer(host, port);
+        KcBridge.connectToPeer(host, port);
         return true;
       } catch (e) {
         return false;
@@ -370,6 +405,13 @@ struct Index {
     this.eventBus.on('mpris.playerUpdate', (id: string, ev: PluginEvent): void => { this.onMprisPlayerUpdate(id, ev); });
     this.eventBus.on('systemvolume.sinks', (id: string, ev: PluginEvent): void => { this.onSystemVolumeSinks(id, ev); });
     this.eventBus.on('battery', (id: string, ev: PluginEvent): void => { this.pluginHandlers.onBattery(id, ev); });
+    // S2：多文件分享的总量预告（share.request.update / 带 numberOfFiles 的 request）
+    this.eventBus.on('share.batch', (id: string, ev: PluginEvent): void => {
+      const b: ShareBatchPayload | undefined = ev.shareBatch;
+      if (b !== undefined) {
+        this.payloadController.onBatchHint(id, b.numberOfFiles, b.totalPayloadSize, b.isUpdate);
+      }
+    });
     // 远程输入：对端键盘 ready/idle（仅当前对话框设备有效；design §1.2/§3）
     this.eventBus.on('mousepadKeyboardState', (id: string, ev: PluginEvent): void => {
       if (this.remoteInputOpen && id === this.remoteInputDeviceId) {
@@ -383,6 +425,17 @@ struct Index {
         return;   // 前向兼容：缺字段不抛
       }
       this.notificationStore.put(n);
+      // N2：对端通知进系统通知栏（未授权时 Publisher 内部只记日志，app 内列表不受影响）
+      this.peerNotifier.publish(n);
+    });
+    // N1 取消同步：对端关闭通知 ⇒ 本侧移除（系统通知栏取消随 N2 落地）
+    this.eventBus.on('notificationCancel', (id: string, ev: PluginEvent): void => {
+      const c: NotificationCancelPayload | undefined = ev.notificationCancel;
+      if (c === undefined || c.id.length === 0) {
+        return;
+      }
+      this.notificationStore.remove(c.deviceId, c.id);
+      this.peerNotifier.cancel(c.deviceId, c.id);
     });
 
     // 阶段 3 批次 1 装配（步骤 5c/5d）：把页面能力注入抽出的模块（模块自身不碰 Context/UI/native）。
@@ -430,6 +483,11 @@ struct Index {
     this.payloadController.toast = (m: string): void => { this.notify.toast(m); };
     this.payloadController.resText = (resId: number): string => this.notify.resText(resId);
     this.payloadController.hostFilesDir = (): string => this.ensureKdcDir();
+    this.payloadController.autoSaveEnabled = (): boolean => this.settingsController.autoSaveFiles;
+    // B2：媒体库保存需要 Context
+    this.payloadController.hostContext = (): Context | undefined => this.getUIContext().getHostContext();
+    // MSG223 A：自动保存走「只查不弹」——避免权限弹窗把自动流程挂死
+    this.payloadController.checkWritePermission = (fileName: string): boolean => this.quietWritePermission(fileName);
     this.payloadController.pickSaveTarget = (name: string): Promise<string> => this.pickSaveTarget(name);
     this.payloadController.pickDownloadTarget = (name: string): Promise<string> => this.pickDownloadTarget(name);
     this.payloadController.requestWritePermission = (fileName: string): Promise<boolean> => this.ensureWritePermission(fileName);
@@ -460,11 +518,15 @@ struct Index {
       }
     };
     this.settingsController.restartNative = (): void => {
+      // B-2：改名改用 native 原语（native 更新内存名 + 向已连设备重发 identity + 触发广播），
+      // 不再整体 stop/start 原生栈（旧实现会短暂断链）。
       try {
-        native.stop();
+        const ok: boolean = KcBridge.setDeviceName(this.settingsController.deviceName);
+        this.notify.log(ok ? 'device name updated (identity re-sent)'
+          : 'device name update rejected (empty name?)');
       } catch (e) {
+        this.notify.log('setDeviceName failed: ' + (e instanceof Error ? e.message : 'unknown'));
       }
-      this.startNative();
     };
     this.pluginHandlers.log = (m: string): void => { this.notify.log(m); };
     this.pluginHandlers.toast = (m: string): void => { this.notify.toast(m); };
@@ -478,40 +540,44 @@ struct Index {
     this.pluginHandlers.getBatteryItems = (): BatteryItem[] => this.batteryItems;
     // 阶段 3 批次 4 装配：DeviceController 注入
     this.deviceController.log = (m: string): void => { this.notify.log(m); };
+    // B-1：kind 通道的丢弃/Log(14) 出口进应用日志（真机可查「契约漂移是否在吞事件」）
+    setEventLogSink((m: string): void => { this.notify.log(m); });
     this.deviceController.showNotice = (kind: string, detail: string, isError: boolean, code: number): void => {
       this.notify.showNotice(kind, detail, isError);
     };
     this.deviceController.toast = (m: string): void => { this.notify.toast(m); };
     this.deviceController.sendPacket = (deviceId: string, json: string): boolean => {
       try {
-        return native.sendPacket(deviceId, json);
+        return KcBridge.sendPacket(deviceId, json);
       } catch (e) {
         return false;
       }
     };
     this.deviceController.getPairVerificationCode = (deviceId: string, timestamp: number): string => {
       try {
-        return native.getPairVerificationCode(deviceId, timestamp);
+        return KcBridge.getPairVerificationCode(deviceId, timestamp);
       } catch (e) {
         return '';
       }
     };
     this.deviceController.getPeerCertificate = (deviceId: string): string => {
       try {
-        return native.getPeerCertificate(deviceId);
+        return KcBridge.getPeerCertificate(deviceId);
       } catch (e) {
         return '';
       }
     };
     this.deviceController.setTrustedCertificate = (deviceId: string, certPem: string): void => {
       try {
-        native.setTrustedCertificate(deviceId, certPem);
+        KcBridge.setTrustedCertificate(deviceId, certPem);
       } catch (e) {
       }
     };
+    // pin 登记必须在此注入之后（否则落到默认空实现 → 入向文件被 native 以 not trusted 拒绝）
+    this.deviceController.applyTrustPins();
     this.deviceController.removeTrustedCertificate = (deviceId: string): void => {
       try {
-        native.removeTrustedCertificate(deviceId);
+        KcBridge.removeTrustedCertificate(deviceId);
       } catch (e) {
       }
     };
@@ -520,7 +586,7 @@ struct Index {
     };
     this.deviceController.connectToPeer = (host: string, port: number): void => {
       try {
-        native.connectToPeer(host, port);
+        KcBridge.connectToPeer(host, port);
       } catch (e) {
       }
     };
@@ -554,6 +620,7 @@ struct Index {
       this.payloadController.forgetSendQueue(deviceId);
       // 6. 通知读取（A2）：断链即清该设备通知，避免列表残留死设备条目
       this.notificationStore.clearDevice(deviceId);
+      this.peerNotifier.cancelDevice(deviceId);
     };
     this.deviceController.onDeviceLostCleanup = (deviceId: string): void => {
       this.mprisController.forget(deviceId);
@@ -642,8 +709,32 @@ struct Index {
     const routeCount: number = this.eventBus.kinds().length;
     this.notify.log(`plugin routes registered: ${routeCount}`);
     hilog.info(0x0001, 'KDEConnectUI', 'plugin routes registered: %{public}d', routeCount);
+    // B-4（CCR-3 §2.3）：契约版本启动校验 —— 比对 native 实际值；不匹配 **拒绝 start()**（E109 语义，不得静默继续）
+    let contractActual: number = 0;
+    let contractOk: boolean = false;
+    try {
+      contractActual = KcBridge.contractVersion();
+      contractOk = contractVersionOk(contractActual);
+    } catch (e) {
+      this.notify.log('contractVersion unavailable: ' + (e instanceof Error ? e.message : 'unknown'));
+    }
+    this.notify.log(`contract version: expected=${EXPECTED_CONTRACT_VERSION} actual=${contractActual} ok=${contractOk}`);
+    if (!contractOk) {
+      const detail: string = formatKcError(109,
+        `contract mismatch expected=${EXPECTED_CONTRACT_VERSION} actual=${contractActual}`);
+      this.status = detail;
+      this.notify.showNotice('error', detail, true, 109);
+      this.notify.log(`start refused (${detail})`);
+      return;                      // 拒绝启动：不进入 startNative()
+    }
     this.startNative();
     this.netWatcher.register();
+    // MSG236 ② / MSG241：历史「文件已不在」一次性迁移 —— 必须在**控制器接线之后**跑：
+    // 接线前 `hostFilesDir` 还是默认 ''，会把这些条目全部误判为「已结束」（真机/模拟器实测根因）。
+    if (this.payloadController.refreshHistoryExpiry()) {
+      console.info('KDC history expiry migration: legacy entries marked expired');
+      this.persistPayloadHistory(this.payloadController.history);
+    }
   }
 
   // 页面显示后应用主题/语言（setColorMode/setLanguage 要求页面已加载完成）。
@@ -705,7 +796,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.drawerOpen) {
-      this.drawerOpen = false;
+      this.closeDrawer();
       return true;
     }
     return false;
@@ -751,6 +842,11 @@ struct Index {
     }
     if (side !== this.sideBySide) {
       this.sideBySide = side;
+      this.drawerOpen = side && !this.sidebarUserClosed;
+    }
+    // 平板首次测量时 HdsSideBar 视觉已展开但状态可能仍是 false；未被用户收起则对齐为展开。
+    if (side && !this.sidebarUserClosed && !this.drawerOpen) {
+      this.drawerOpen = true;
     }
   }
 
@@ -787,7 +883,7 @@ struct Index {
         const outgoing: string[] = ['kdeconnect.identity', 'kdeconnect.pair']
           .concat(this.pluginRegistry.outgoingCapabilities());
         this.probeNative('setCapabilities', (): void => {
-          native.setCapabilities(incoming, outgoing);
+          KcBridge.setCapabilities(incoming, outgoing);
         });
         this.notify.log(`caps: in=${incoming.length} out=${outgoing.length}`);
       } catch (e) {
@@ -798,7 +894,7 @@ struct Index {
       // 用户根本看不到失败。返回 false 时置失败态并记日志（原因见日志：port conflict / UDP bind failure）。
       let started: boolean = false;
       this.probeNative('start', (): void => {
-        started = native.start(cfg);
+        started = KcBridge.start(cfg);
       });
       if (!started) {
         this.status = 'start failed';
@@ -839,7 +935,7 @@ struct Index {
   private triggerDiscoveryBroadcast(): void {
     try {
       this.probeNative('triggerBroadcast', (): void => {
-        native.triggerBroadcast();
+        KcBridge.triggerBroadcast();
       });
     } catch (e) {
       this.notify.log('triggerBroadcast unavailable: ' + (e instanceof Error ? e.message : 'unknown'));
@@ -852,7 +948,7 @@ struct Index {
       return;
     }
     this.pluginHost.loadForDevice(deviceId, incoming, outgoing,
-      (dev: string, json: string): boolean => native.sendPacket(dev, json),
+      (dev: string, json: string): boolean => KcBridge.sendPacket(dev, json),
       (dev: string, ev: PluginEvent): void => {
         this.onPluginEvent(dev, ev);
       });
@@ -954,22 +1050,9 @@ struct Index {
     return this.pluginHost.dispatch(deviceId, packetType, body);
   }
 
-
-
-
-
-
-
-
-
   // ---- 连接/配对会话 ----
 
-
   // 失败码（上线口径：提示只给错误码，明细进日志）
-
-
-
-
   private releaseCard(key: string, by: string): void {
     if (this.cardBusyKey !== key) {
       return;
@@ -982,8 +1065,6 @@ struct Index {
     console.info(`KDC card released: ${key} (fired by ${by})`);
   }
 
-
-
   // 切底栏页签（HdsTabs 控制器）；失败只记日志，不阻塞
   private switchTab(index: number): void {
     this.currentTab = index;
@@ -994,8 +1075,6 @@ struct Index {
       this.notify.log('changeIndex failed: ' + (e instanceof Error ? e.message : 'unknown'));
     }
   }
-
-
 
   // ========== 页面辅助方法（供 PayloadController 注入回调使用） ==========
 
@@ -1046,6 +1125,30 @@ struct Index {
     }
   }
 
+  /**
+   * 静默（不弹窗）查询写权限 —— 自动保存路径专用（MSG223 A）。
+   * 真机实测：`requestPermissionsFromUser` 在自动流程里会拉起弹窗并 await，无人点击时整条保存链挂住
+   * （png 分支零日志、批次不收敛）。自动流程只查状态；未授权则降级「应用内」并提示。
+   */
+  private quietWritePermission(fileName: string): boolean {
+    const permName: string = this.payloadController.writePermissionFor(fileName);
+    if (permName === '') {
+      return true;
+    }
+    try {
+      const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+      const info: bundleManager.BundleInfo =
+        bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      const tokenId: number = info.appInfo.accessTokenId;
+      const status: abilityAccessCtrl.GrantStatus =
+        atManager.checkAccessTokenSync(tokenId, permName as Permissions);
+      return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (e) {
+      this.notify.log('quiet permission check failed: ' + (e instanceof Error ? e.message : 'unknown'));
+      return false;
+    }
+  }
+
   private async ensureWritePermission(fileName: string): Promise<boolean> {
     const lower: string = fileName.toLowerCase();
     const imageVideo: string[] = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.mp4', '.mov', '.mkv', '.webm', '.3gp'];
@@ -1068,10 +1171,11 @@ struct Index {
     if (permName === '') {
       return true;
     }
+    // MSG234：出错/无 context 一律视为**未授权**（旧实现 catch 返回 true = 假装已授权，链路上会去写相册再失败）
     try {
       const hostCtx: Context | undefined = this.getUIContext().getHostContext();
       if (hostCtx === undefined) {
-        return true;
+        return false;
       }
       const perms: Permissions[] = permName === 'ohos.permission.WRITE_IMAGEVIDEO'
         ? ['ohos.permission.WRITE_IMAGEVIDEO']
@@ -1081,11 +1185,47 @@ struct Index {
       const codes: number[] = result.authResults;
       const granted: boolean = codes.length > 0 && codes[0] === 0;
       this.notify.log(`permission ${permName}: granted=${granted}`);
+      if (!granted) {
+        // 用户在系统设置里已 DENY 时系统不再弹框 ⇒ 按平台建议跳「权限设置页」引导一次（返回 false 让调用方降级）
+        try {
+          await atManager.requestPermissionOnSetting(hostCtx, perms);
+        } catch (e2) {
+          // 设置页不可用：按未授权继续降级，无需上抛
+        }
+      }
       return granted;
     } catch (e) {
       this.notify.log('permission request failed: ' + (e instanceof Error ? e.message : 'unknown'));
-      return true;
+      return false;
     }
+  }
+
+  /** P1-9：详情弹窗「位置」文案（判定在 model/PayloadLogic.fileLocationOf，纯函数可回归） */
+  private locationTextOf(p: PayloadTransfer): string {
+    switch (fileLocationOf(p)) {
+      case 'album':
+        return this.notify.resText($r('app.string.file_location_album').id);
+      case 'app':
+        return this.notify.resText($r('app.string.file_location_app').id);
+      case 'gone':
+        return this.notify.resText($r('app.string.file_location_gone').id);
+      default:
+        return this.notify.resText($r('app.string.file_location_pending').id);
+    }
+  }
+
+  /** P1-3：设置页「插件开关」行（契约顺序 + 注册表展示名 + 当前值 + 是否等于契约默认） */
+  private pluginSwitchRows(): PluginSwitchRow[] {
+    const rows: PluginSwitchRow[] = [];
+    for (const key of this.settingsController.pluginSwitchKeys()) {
+      rows.push({
+        key: key,
+        label: this.pluginRegistry.displayNameOf(key),
+        on: this.settingsController.isPluginEnabled(key),
+        isDefault: this.settingsController.pluginDefault(key) === this.settingsController.isPluginEnabled(key)
+      });
+    }
+    return rows;
   }
 
   private async persistPayloadHistory(history: PayloadTransfer[]): Promise<void> {
@@ -1105,9 +1245,6 @@ struct Index {
       });
     }
   }
-
-
-
 
   // P2（MSG145 §2 P2-1）：actionGateMs 只增不减 ⇒ 随「设备 × 动作」缓慢泄漏。
   // ①选择设备时清过期键（限频窗最长 3s，删 5s 前的键无语义风险）；②另有 64 条兜底上限。
@@ -1164,14 +1301,24 @@ struct Index {
 
   // ---- 侧栏抽屉控制 ----
 
+  private setDrawerOpen(open: boolean): void {
+    if (this.drawerOpen === open) {
+      return;
+    }
+    animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      this.drawerOpen = open;
+    });
+  }
+
   private openDrawer(): void {
-    this.drawerOpen = true;
+    this.setDrawerOpen(true);
   }
 
   // 同步侧栏面板所需列表到页面 @State（**仅在内容变化时赋值**，避免无谓重绘）
   private syncSideBarLists(): void {
     const c: DeviceItem[] = this.deviceController.connectedShown();
     const d: DeviceItem[] = this.deviceController.discoveredShown();
+    const rem: RememberedDevice[] = this.deviceController.offlineKnownShown();
     if (!this.sameDeviceIds(c, this.sideConnected)) {
       this.sideConnected = c;
     }
@@ -1182,8 +1329,13 @@ struct Index {
     // ⇒ 面板宿主 `SideBarPanelHost` 必须靠 AppStorage 订阅（@StorageLink）才能拿到新数据。
     AppStorage.setOrCreate('sideConnectedList', c);
     AppStorage.setOrCreate('sideDiscoveredList', d);
-    AppStorage.setOrCreate('sideRememberedCount', this.deviceController.offlineKnownShown().length);
+    AppStorage.setOrCreate('sideRememberedCount', rem.length);
+    AppStorage.setOrCreate('sideRememberedList', rem);
     AppStorage.setOrCreate('sideDeviceSection', this.deviceController.deviceSection);
+    AppStorage.setOrCreate('sideCurrentTab', this.currentTab);
+    AppStorage.setOrCreate('sideSettingsSection', this.drawerSectionByTab[2]);
+    AppStorage.setOrCreate('sideSelectedDeviceId', this.deviceController.selectedDeviceId);
+    AppStorage.setOrCreate('sideRequestedPairIds', this.pairSession.requestedPeers);
   }
 
   private sameDeviceIds(a: DeviceItem[], b: DeviceItem[]): boolean {
@@ -1203,7 +1355,7 @@ struct Index {
   }
 
   private closeDrawer(): void {
-    this.drawerOpen = false;
+    this.setDrawerOpen(false);
   }
 
   // 运行状态条（单行）：抽为 builder 便于后续移入滚动内容（当前仅等价重构，布局不变）。
@@ -1227,7 +1379,7 @@ struct Index {
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .borderRadius(18)
-    .backgroundBlurStyle(undefined)
+    .backgroundBlurStyle(BlurStyle.NONE)
     .backgroundColor($r('app.color.card_bg'))
     .border({ width: 1, color: $r('app.color.card_border') })
   }
@@ -1279,46 +1431,62 @@ struct Index {
       ? this.deviceController.displayNameOf(deviceId)
       : this.notify.resText($r('app.string.tab_devices').id);
 
-    let buttons: [promptAction.Button, promptAction.Button];
     if (paired) {
-      buttons = [
-        { text: $r('app.string.menu_unpair'), color: '#EF4444' },
-        { text: $r('app.string.menu_send_ping'), color: '#3B82F6' }
-      ];
-    } else {
-      buttons = [
-        { text: $r('app.string.menu_refresh'), color: '#3B82F6' },
-        { text: $r('app.string.menu_add_by_ip'), color: '#3B82F6' }
-      ];
-    }
-
-    this.getUIContext().getPromptAction().showActionMenu({ title: title, buttons: buttons })
-      .then((res: promptAction.ActionMenuSuccessResponse): void => {
-        if (paired) {
-          if (res.index === 0) {
-            const pools: DeviceItem[][] = [
-              this.deviceController.connectedShown(),
-              this.deviceController.discoveredShown()
-            ];
-            for (const pool of pools) {
-              for (const d of pool) {
-                if (d.id === deviceId) {
-                  this.deviceController.unpairDevice(d);
-                  return;
-                }
+      this.getUIContext().getPromptAction().showActionMenu({
+        title: title,
+        buttons: [
+          { text: $r('app.string.menu_unpair'), color: '#EF4444' },
+          { text: $r('app.string.menu_send_ping'), color: '#3B82F6' },
+          { text: $r('app.string.menu_add_by_ip'), color: '#3B82F6' }
+        ]
+      }).then((res: promptAction.ActionMenuSuccessResponse): void => {
+        if (res.index === 0) {
+          const pools: DeviceItem[][] = [
+            this.deviceController.connectedShown(),
+            this.deviceController.discoveredShown()
+          ];
+          for (const pool of pools) {
+            for (const d of pool) {
+              if (d.id === deviceId) {
+                this.deviceController.unpairDevice(d);
+                return;
               }
             }
-          } else if (res.index === 1) {
-            this.actionController.runCardAction('find_device');
           }
-        } else {
-          if (res.index === 0) {
-            this.triggerDiscoveryBroadcast();
-          } else if (res.index === 1) {
-            this.actionController.runCardAction('manual_connect');
-          }
+        } else if (res.index === 1) {
+          this.actionController.runCardAction('find_device');
+        } else if (res.index === 2) {
+          this.openManualConnectPage();
         }
       });
+    } else {
+      this.getUIContext().getPromptAction().showActionMenu({
+        title: title,
+        buttons: [
+          { text: $r('app.string.menu_refresh'), color: '#3B82F6' },
+          { text: $r('app.string.menu_add_by_ip'), color: '#3B82F6' }
+        ]
+      }).then((res: promptAction.ActionMenuSuccessResponse): void => {
+        if (res.index === 0) {
+          this.triggerDiscoveryBroadcast();
+        } else if (res.index === 1) {
+          this.openManualConnectPage();
+        }
+      });
+    }
+  }
+
+  // 右上角菜单「通过 IP 添加设备」：切回设备页并显示手动连接表单。
+  // setTimeout 双写：switchTab(0) 会触发 HdsTabs onChange，把 deviceSection 回写为
+  // drawerSectionByTab[0]=0；下一次宏任务再置 3，保证手动连接表单最终可见。
+  private openManualConnectPage(): void {
+    // 同步映射：否则切走再切回设备页会被 onChange 用陈旧分区覆盖（同 2026-11-08 分区跳错 bug）
+    this.drawerSectionByTab[0] = 3;
+    this.switchTab(0);
+    this.deviceController.deviceSection = 3;
+    setTimeout(() => {
+      this.deviceController.deviceSection = 3;
+    }, 0);
   }
 
   // 标题栏配置：MINI 紧凑态 + 沉浸安全区 + 滚动渐变模糊（朦胧半透明）+ 沉浸光感材质。
@@ -1333,10 +1501,16 @@ struct Index {
     const opts: HdsNavigationTitleBarOptions = {
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true,
+      // 根级汉堡按钮固定左上；标题恒定右移 64vp 避让，不随抽屉开合移动。
+      padding: {
+        start: LengthMetrics.vp(64)
+      },
       style: {
         scrollEffectOpts: {
+          // 官方「设置标题栏沉浸式样式」示例：沉浸式图文场景用 IMMERSIVE_GRADIENT_BLUR，
+          // 配合下方 systemMaterialEffect；非沉浸列表才用 GRADIENT_BLUR。
           enableScrollEffect: true,
-          scrollEffectType: ScrollEffectType.GRADIENT_BLUR
+          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
         },
         // 【用户 2026-10-13 细节 1】标题栏配色改用**系统颜色资源**（随主题自适应：浅色主题自动取
         // 深色文字/图标、深色主题取浅色）——不手绘、不写死颜色，全部走系统 semantic color。
@@ -1348,9 +1522,6 @@ struct Index {
             },
             menuStyle: {
               backgroundColor: Color.Transparent,
-              iconColor: $r('sys.color.icon_primary')
-            },
-            backIconStyle: {
               iconColor: $r('sys.color.icon_primary')
             }
           }
@@ -1365,25 +1536,17 @@ struct Index {
             menuStyle: {
               backgroundColor: Color.Transparent,
               iconColor: $r('sys.color.icon_primary')
-            },
-            backIconStyle: {
-              iconColor: $r('sys.color.icon_primary')
             }
           }
         },
         systemMaterialEffect: {
-          materialType: hdsMaterial.MaterialType.ADAPTIVE,
+          // 官方沉浸式标题栏示例使用 IMMERSIVE；ADAPTIVE 在部分设备/模拟器会降级为无材质。
+          materialType: hdsMaterial.MaterialType.IMMERSIVE,
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
       content: {
         title: { mainTitle: titles[tabIndex] },
-        backIcon: {
-          icon: $r('sys.symbol.text_alignleft'),
-          label: 'menu',
-          isEnabled: false,
-          action: (): void => {}
-        },
         menu: this.titleBarMenuOptions(tabIndex)
       }
     };
@@ -1400,20 +1563,24 @@ struct Index {
       rememberedDevices: this.deviceController.offlineKnownShown(),
       rememberedAll: this.deviceController.rememberedDevices,
       immersive: this.immersiveSupported,
-      sideBySide: this.sideBySide,
       requestedPairIds: this.pairSession.requestedPeers,
       batteryItems: this.batteryItems,
       // 通知读取（A2）：只传"当前选中设备"的通知；关闭=纯本地移除
       notifications: this.notificationStore.listOf(this.deviceController.selectedDeviceId),
       onDismissNotification: (deviceId: string, id: string): void => {
         this.notificationStore.remove(deviceId, id);
+        this.peerNotifier.cancel(deviceId, id);   // N2：同步取消系统通知
       },
       onClearNotifications: (deviceId: string): void => {
         this.notificationStore.clearDevice(deviceId);
+        this.peerNotifier.cancelDevice(deviceId); // N2：同步取消该设备系统通知
       },
       controller: this.deviceController,
       onUnpairDevice: (d: DeviceItem): void => {
         this.deviceController.unpairDevice(d);
+      },
+      onOpenRemembered: (r: RememberedDevice): void => {
+        this.rememberedDetail = r;
       },
       onManualConnect: (host: string, port: number): void => {
         this.actionController.manualConnect(host, port);
@@ -1429,6 +1596,7 @@ struct Index {
       },
       onOpenDevice: (d: DeviceItem): void => {
         this.actionController.openDeviceDetail(d);
+        this.rememberDeviceSection();
       },
       onClipboardPaste: (granted: boolean): void => {
         this.actionController.onClipboardPasteResult(granted);
@@ -1448,27 +1616,19 @@ struct Index {
   @Builder
   filesTabView() {
     FilesTab({
-      connectedCount: this.deviceController.connectedDevices.length,
       immersive: this.immersiveSupported,
-      payloads: this.payloadController.payloads,
-      onSavePayload: (p: PayloadTransfer): void => {
-        this.payloadController.savePayload(p);
-      },
-      onDiscardPayload: (p: PayloadTransfer): void => {
-        this.payloadController.discardPayload(p);
-      },
+      // 【MSG217 §2.3】payloads/batches 直读 @Observed 控制器（@ObjectLink）⇒ 状态变更必然驱动刷新，
+      // 不再依赖 @Prop 数组快照（实测会出现 finished 后长时间停留在 0/1·0%「接收中」）
+      controller: this.payloadController,
       onCancelPayload: (p: PayloadTransfer): void => {
         this.payloadController.cancelPayload(p);
-      },
-      onSendFile: (): void => {
-        this.actionController.pickAndSendFile();
-      },
-      onOpenReceivedFiles: (): void => {
-        this.payloadController.dialogOpen = true;
       },
       onOpenPayload: (tid: number): void => {
         this.payloadController.detailId = tid;
         this.payloadController.detailOpen = true;
+      },
+      onExportPayload: (p: PayloadTransfer): void => {
+        this.payloadController.exportPayload(p);
       }
     })
   }
@@ -1483,11 +1643,16 @@ struct Index {
       themeMode: this.settingsController.themeMode,
       language: this.settingsController.language,
       immersive: this.immersiveSupported,
+      settingsSection: this.drawerSectionByTab[2],
       onRenameDevice: (name: string): void => {
         this.settingsController.renameDevice(name);
       },
       onUseSystemName: (): void => {
         this.useSystemDeviceName();
+      },
+      pluginSwitchRows: this.pluginSwitchRows(),
+      onTogglePlugin: (key: string, on: boolean): void => {
+        this.settingsController.setPluginEnabled(key, on);
       },
       onThemeChange: (mode: number): void => {
         this.settingsController.applyTheme(mode, true);
@@ -1507,16 +1672,47 @@ struct Index {
   }
 
   private pickDrawerSection(index: number): void {
-    this.deviceController.deviceSection = index;
-    this.closeDrawer();
+    this.rememberTabSection(index);
+    if (!this.sideBySide) {
+      this.closeDrawer();
+    }
   }
 
+  /**
+   * 记住「当前页签最近一次分区选择」——**侧栏/抽屉选分区**与**打开设备详情**都必须写这里。
+   * 2026-11-08 用户实测 bug：点「发现设备」后再点已连接设备（分区 0），切到文件/设置再切回设备页，
+   * 分区被 `onChange` 用陈旧的 drawerSectionByTab[0]（=2）覆盖 ⇒ 跳回发现设备页。
+   * 成因：`openDeviceDetail` 只改 deviceSection，没有同步这份映射。
+   */
+  /** 文件页侧边栏开关 → 同步控制器 + 持久化（AppStorage 是两侧共同真源） */
+  onAutoSaveFilesChanged(): void {
+    if (this.settingsController.autoSaveFiles === this.autoSaveFiles) {
+      return;
+    }
+    this.settingsController.setAutoSaveFiles(this.autoSaveFiles);
+  }
 
+  private rememberTabSection(index: number): void {
+    this.drawerSectionByTab[this.currentTab] = index;
+    this.deviceController.deviceSection = this.drawerSectionByTab[0];
+    AppStorage.setOrCreate('sideSettingsSection', this.drawerSectionByTab[2]);
+  }
 
+  /** 打开设备详情 = 设备页签的分区归 0；无论当前在哪个页签，都要同步映射（否则切回设备页会跳错分区） */
+  private rememberDeviceSection(): void {
+    this.drawerSectionByTab[0] = 0;
+    this.deviceController.deviceSection = 0;
+  }
 
-
-
-
+  private appVersion(): string {
+    try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      return info.versionName;
+    } catch (e) {
+      return '0.1.0';
+    }
+  }
 
   @Builder
   sideBarPanel() {
@@ -1524,19 +1720,32 @@ struct Index {
     // HdsSideBar 会缓存本 builder 构建出的子树，父级怎么重跑都不会重新求值，
     // 因此数据必须来自面板自身订阅的数据源（页面在 syncSideBarLists() 内写入 AppStorage）。
     SideBarPanelHost({
-      selectedDeviceId: this.deviceController.selectedDeviceId,
-      requestedPairIds: this.pairSession.requestedPeers,
+      // MSG236 ①：文件页侧栏「清除历史」——只清历史分区（payloads/批次不动），二次确认后回调
+      onClearHistory: (): void => {
+        this.payloadController.clearReceivedHistory();
+        this.notify.toast(this.notify.resText($r('app.string.toast_history_cleared').id));
+      },
+      settingsDeviceId: this.deviceId,
+      settingsStatusText: this.status,
+      settingsAppVersion: this.appVersion(),
       drawerExpanded: this.drawerExpanded,
       onClose: (): void => {
-        this.closeDrawer();
+        if (!this.sideBySide) {
+          this.closeDrawer();
+        }
       },
       onOpenDevice: (d: DeviceItem): void => {
         this.actionController.openDeviceDetail(d);
-        this.closeDrawer();
+        this.rememberDeviceSection();
+        if (!this.sideBySide) {
+          this.closeDrawer();
+        }
       },
       onPairRequest: (d: DeviceItem): void => {
         this.deviceController.requestPairWith(d);
-        this.closeDrawer();
+        if (!this.sideBySide) {
+          this.closeDrawer();
+        }
       },
       onPickSection: (index: number): void => {
         this.pickDrawerSection(index);
@@ -1549,62 +1758,29 @@ struct Index {
 
   @Builder
   contentPanel() {
+    // 背景层已上提到根 Stack（全屏共享）——本面板只承载 HdsNavigation/HdsTabs 与弹窗。
     Stack({ alignContent: Alignment.TopStart }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 160,
-          colors: [[$r('app.color.bg_grad_top'), 0.0], [$r('app.color.bg_grad_mid'), 0.5],
-            [$r('app.color.bg_grad_bottom'), 1.0]]
-        })
-      Column()
-        .width(420)
-        .height(420)
-        .radialGradient({
-          center: ['50%', '50%'],
-          radius: '50%',
-          colors: [[$r('app.color.glow_primary'), 0.0], ['rgba(56, 189, 248, 0.0)', 1.0]]
-        })
-        .position({ x: '60%', y: -90 })
-      Column()
-        .width(380)
-        .height(380)
-        .radialGradient({
-          center: ['50%', '50%'],
-          radius: '50%',
-          colors: [[$r('app.color.glow_secondary'), 0.0], ['rgba(129, 140, 248, 0.0)', 1.0]]
-        })
-        .position({ x: -110, y: '76%' })
-
       HdsNavigation() {
         HdsTabs({ controller: this.tabsController }) {
           TabContent() {
-            if (this.sideBySide) {
-              Column() {
+            // 方案 C（MSG183）：平板不再走 sideBySide 分支 —— 与手机共用「页面级 List + 内容高」单列布局。
+            // 设备/分区选择由 HdsSideBar 承担，标题栏滚动穿透仍由 deviceScroller 驱动。
+            List({ scroller: this.deviceScroller }) {
+              ListItem() {
+                this.statusBar()
+              }
+              ListItem() {
                 this.deviceTabView()
               }
-              .width('100%')
-              .height('100%')
-              .padding({ left: 16, right: 16, top: 12, bottom: 108 })
-            } else {
-              List({ scroller: this.deviceScroller }) {
-                ListItem() {
-                  this.statusBar()
-                }
-                ListItem() {
-                  this.deviceTabView()
-                }
-              }
-              .width('100%')
-              .height('100%')
-              .padding({ left: 16, right: 16 })
-              .contentEndOffset(this.bottomAvoidVp())
-              .edgeEffect(EdgeEffect.Spring)
-              .scrollBar(BarState.Off)
-              .clip(false)
-              .cachedCount(3, true)
             }
+            .width('100%')
+            .height('100%')
+            .padding({ left: 16, right: 16 })
+            .contentEndOffset(this.bottomAvoidVp())
+            .edgeEffect(EdgeEffect.Spring)
+            .scrollBar(BarState.Off)
+            .clip(false)
+            .cachedCount(3, true)
           }
           .tabBar(BottomTabBarStyle.of(
             {
@@ -1613,6 +1789,7 @@ struct Index {
             },
             this.tabs[0].label)
             .verticalAlign(VerticalAlign.Center))
+          .clip(false)
 
           TabContent() {
             List({ scroller: this.filesScroller }) {
@@ -1636,6 +1813,7 @@ struct Index {
             },
             this.tabs[1].label)
             .verticalAlign(VerticalAlign.Center))
+          .clip(false)
 
           TabContent() {
             List({ scroller: this.settingsScroller }) {
@@ -1659,6 +1837,7 @@ struct Index {
             },
             this.tabs[2].label)
             .verticalAlign(VerticalAlign.Center))
+          .clip(false)
 
           TabContent() {
             List({ scroller: this.logsScroller }) {
@@ -1682,25 +1861,48 @@ struct Index {
             },
             this.tabs[3].label)
             .verticalAlign(VerticalAlign.Center))
+          .clip(false)
         }
         .barPosition(BarPosition.End)
         .vertical(false)
         .barOverlap(true)
-        .barMode(BarMode.Fixed)
         .barBackgroundBlurStyle(BlurStyle.Regular)
-        .animationDuration(300)
-        .barBackgroundColor(Color.Transparent)
+        .barMode(BarMode.Fixed)
         .barFloatingStyle({
-          barBottomMargin: this.getUIContext().px2vp(this.navBarHeightPx) + 28,
+          // 【用户 2026-11-07 裁决】平板胶囊不做加宽：固定 328vp（HDS 默认上限），
+          // 不随横屏变宽，观感对齐「我的华为」；手机（<440vp）本来也是 328vp 上限。
+          barWidth: { largeWidth: 328 },
+          // 手机抽屉打开时胶囊滑出；推挤模式常驻。保留 systemMaterialEffect 沉浸光感。
+          barBottomMargin: this.drawerOpen && !this.sideBySide
+            ? -160
+            : this.getUIContext().px2vp(this.navBarHeightPx) + 28,
+          // 覆盖 HdsTabs 默认底部渐隐，避免暗色下出现灰/黑带（CodeArts MSG185）。
+          gradientMask: { maskColor: '#00000000', maskHeight: 96 },
           systemMaterialEffect: {
             materialType: hdsMaterial.MaterialType.ADAPTIVE,
-            materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+            // 【2026-11-07 对照实验结论】ADAPTIVE 在本机系统策略下解析为 SMOOTH 档 ⇒ 胶囊呈中性灰
+            // （实测 RGB≈47/49/53、饱和 0.11），即用户反馈的「灰带」。显式 GENTLE 与 EXQUISITE 同呈
+            // 蓝调半透明（≈39/62/106、饱和 0.63），用户选定 GENTLE（观感最好）。
+            materialLevel: hdsMaterial.MaterialLevel.GENTLE
           }
         })
+        .animationDuration(300)
+        .barBackgroundColor(Color.Transparent)
+        // 【2026-11-07】官方动态模糊要求可滚动内容「穿透到标题栏下方」：
+        // List.clip(false) 只放开列表自身，TabContent/HdsTabs 仍会裁剪 ⇒ 整条链一起放开。
+        .clip(false)
         .layoutWeight(1)
         .width('100%')
         .onChange((index: number) => {
           this.currentTab = index;
+          this.deviceController.deviceSection = this.drawerSectionByTab[index];
+          // 平板 Embed：只更新侧栏内容，不改 drawerOpen（收起状态不自动展开）。
+          if (this.sideBySide) {
+            this.syncSideBarLists();
+          }
+          if (!this.sideBySide) {
+            this.closeDrawer();
+          }
           if (index === 0) {
             this.triggerDiscoveryBroadcast();
           }
@@ -1719,16 +1921,6 @@ struct Index {
       .onAreaChange((_old: Area, area: Area) => {
         this.onRootArea(area);
       })
-
-      if (!this.sideBySide && this.drawerOpen) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#00000066')
-          .onClick((): void => {
-            this.drawerOpen = false;
-          })
-      }
 
       if (this.pairSession.stage === 'prompt' || this.pairSession.stage === 'awaiting') {
         PairConfirmDialog({
@@ -1765,12 +1957,6 @@ struct Index {
           onClose: (): void => {
             this.runCommandDialogOpen = false;
           }
-        })
-      }
-
-      if (this.payloadController.dialogOpen) {
-        ReceivedFilesDialog({
-          payload: this.payloadController
         })
       }
 
@@ -1841,6 +2027,19 @@ struct Index {
           stateText: this.payloadController.payloadStateText(this.payloadController.payloadDetail()),
           dirText: this.notify.resText(this.payloadController.payloadDetail().direction === 'receive'
             ? $r('app.string.file_dir_receive').id : $r('app.string.file_dir_send').id),
+          locationText: this.locationTextOf(this.payloadController.payloadDetail()),
+          locationHint: this.payloadController.payloadDetail().settled
+            && this.payloadController.payloadDetail().sandboxOnly === true
+            ? this.notify.resText($r('app.string.file_location_hint').id) : '',
+          actionMode: this.payloadController.detailActionMode(this.payloadController.payloadDetail()),
+          onOpen: (): void => {
+            this.payloadController.openPayload(this.payloadController.payloadDetail());
+            this.payloadController.detailOpen = false;
+          },
+          onSave: (): void => {
+            this.payloadController.savePayload(this.payloadController.payloadDetail());
+            this.payloadController.detailOpen = false;
+          },
           onSaveAs: (): void => {
             this.payloadController.saveAsPayload(this.payloadController.payloadDetail());
           },
@@ -1860,6 +2059,35 @@ struct Index {
 
   build() {
     Stack() {
+      // 【层次】全屏共享背景（唯一一层）：平板 Embed 推挤模式下侧栏与主区看到同一张背景，
+      // 不再被 contentPanel 的 60% 宽度裁切；侧栏以毛玻璃（HdsSideBar.isSideBarBlur）浮在其上。
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 160,
+          colors: [[$r('app.color.bg_grad_top'), 0.0], [$r('app.color.bg_grad_mid'), 0.5],
+            [$r('app.color.bg_grad_bottom'), 1.0]]
+        })
+      Column()
+        .width(420)
+        .height(420)
+        .radialGradient({
+          center: ['50%', '50%'],
+          radius: '50%',
+          colors: [[$r('app.color.glow_primary'), 0.0], ['rgba(56, 189, 248, 0.0)', 1.0]]
+        })
+        .position({ x: '60%', y: -90 })
+      Column()
+        .width(380)
+        .height(380)
+        .radialGradient({
+          center: ['50%', '50%'],
+          radius: '50%',
+          colors: [[$r('app.color.glow_secondary'), 0.0], ['rgba(129, 140, 248, 0.0)', 1.0]]
+        })
+        .position({ x: -110, y: '76%' })
+
       HdsSideBar({
         sideBarPanelBuilder: (): void => {
           this.sideBarPanel()
@@ -1869,31 +2097,103 @@ struct Index {
         },
         sideBarContainerType: SideBarContainerType.AUTO,
         isShowSideBar: this.drawerOpen,
+        // 状态转换表（sidebarUserClosed = 用户意图，仅由根级汉堡写入）：
+        //   推挤 && !userClosed → 强制展开（对抗 HdsSideBar 内容切换时回写 false）；
+        //   推挤 && userClosed  → 接受回写值（当前实现依赖：回写 false 保持收起）；
+        //   抽屉模式            → 接受回写值。
+        // N-1 留档（2026-11-03 评审，无复现不改逻辑）：若未来出现「推挤下用户收起后
+        // 侧栏间歇重展开」，机制=HdsSideBar 在内容变化时回写 true 被 else 分支接受；
+        // 守卫写法：`if (this.sideBySide && this.sidebarUserClosed && isShowSideBar) return;`
         $isShowSideBar: (isShowSideBar: boolean): void => {
-          this.drawerOpen = isShowSideBar;
+          if (this.sideBySide && !this.sidebarUserClosed) {
+            this.drawerOpen = true;
+          } else {
+            this.setDrawerOpen(isShowSideBar);
+          }
         },
+        // contentAreaMask/autoHide 在本镜像不生效（HDS 限制）⇒ 抽屉遮罩由下方根 Stack 自绘
         contentAreaMask: false,
         autoHide: true,
         sideBarWidth: this.sideBySide ? '40%' : '80%',
         isSideBarBlur: true
       })
 
+      if (!this.sideBySide && this.drawerOpen) {
+        Row() {
+          Column()
+            .width('80%')
+            .height('100%')
+            .hitTestBehavior(HitTestMode.None)
+
+          Column()
+            .layoutWeight(1)
+            .height('100%')
+            .backgroundColor('#00000066')
+            .onClick(() => {
+              this.closeDrawer();
+            })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+
+      // L2：汉堡按钮固定在左上，开/关不换位置；高于 HdsSideBar（设计稿 zIndex 999）。
+      // 标题栏 backIcon 已移除，标题用 titleBarOptions.padding.start 让位。
       Button() {
         SymbolGlyph(this.drawerOpen ? $r('sys.symbol.open_sidebar') : $r('sys.symbol.close_sidebar'))
-          .fontWeight(FontWeight.Normal)
-          .fontSize($r('sys.float.ohos_id_text_size_headline7'))
+          .fontSize(24)
           .fontColor([$r('sys.color.ohos_id_color_titlebar_icon')])
-          .hitTestBehavior(HitTestMode.None)
       }
-      .id('side_bar_button')
+      .width(40)
+      .height(40)
+      .borderRadius(20)
       .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
-      .height(30)
-      .width(30)
-      .onClick(() => {
-        this.drawerOpen = !this.drawerOpen;
+      .position({
+        x: 16,
+        y: this.getUIContext().px2vp(this.statusBarHeightPx) + 8
       })
-      .position({ x: 16, y: this.getUIContext().px2vp(this.statusBarHeightPx) + 10 })
       .zIndex(999)
+      .onClick(() => {
+        const next = !this.drawerOpen;
+        if (this.sideBySide) {
+          this.sidebarUserClosed = !next;
+        }
+        this.setDrawerOpen(next);
+      })
+
+      // 设备详情弹窗（记住的设备行点击）：渲染在根 Stack ⇒ 平板下覆盖全屏，不被 contentPanel 裁切
+      if (this.rememberedDetail !== undefined) {
+        DeviceInfoDialog({
+          deviceName: this.rememberedDetail.name,
+          deviceId: this.rememberedDetail.id,
+          deviceIdLabel: this.notify.resText($r('app.string.settings_device_id').id),
+          paired: this.rememberedDetail.paired,
+          pairedLabel: this.notify.resText($r('app.string.remembered_hint').id),
+          unpairedLabel: this.notify.resText($r('app.string.remembered_unpaired').id),
+          offlineLabel: this.notify.resText($r('app.string.device_offline').id),
+          closeLabel: this.notify.resText($r('app.string.action_close').id),
+          unpairLabel: this.notify.resText($r('app.string.unpair_action').id),
+          unpairConfirmTitle: this.notify.resText($r('app.string.unpair_remembered_confirm_title').id),
+          unpairConfirmMsg: this.notify.resText($r('app.string.unpair_remembered_confirm_msg').id),
+          cancelLabel: this.notify.resText($r('app.string.action_cancel').id),
+          onClose: (): void => {
+            this.rememberedDetail = undefined;
+          },
+          onUnpairRemembered: (deviceId: string): void => {
+            try {
+              KcBridge.removeTrustedCertificate(deviceId);
+              this.deviceController.setPairedFlag(deviceId, false);
+              this.notify.toast(this.notify.resText($r('app.string.toast_unpair_remembered_ok').id));
+              this.rememberedDetail = undefined;
+            } catch (e) {
+              this.notify.toast(this.notify.resText($r('app.string.toast_unpair_remembered_fail').id));
+            }
+          }
+        })
+          .zIndex(1000)
+      }
+
     }
     .width('100%')
     .height('100%')

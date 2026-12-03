@@ -8,22 +8,13 @@
 //   · 副作用（插件装载/卸载、payload 清理、mpris 清账、会话状态机通知）经注入回调走页面既有实现；
 //   · Context/native/PacketRouter 不在本模块内直接碰。
 
-import { NetEvent } from 'libkdeconnect_napi.so';
+import { KcBridge, NetEvent } from '../net/KcBridge';
+// B-3：错误码表 + 分级处置（单一来源 contract/errors.v1.json；门禁 tools/check-error-codes.py）
+import { formatKcError, nameOf, uiNoticeFor } from '../common/KcError';
 import { Context } from '@kit.AbilityKit';
 import { DeviceItem, RememberedDevice } from '../model/DeviceModels';
 import { TrustedDevice } from '../model/TrustModels';
 import { TrustStore } from '../common/TrustStore';
-
-interface PairRequestBody {
-  pair: boolean;
-  timestamp?: number;
-}
-
-interface PairRequestPacket {
-  id: number;
-  type: string;
-  body: PairRequestBody;
-}
 
 @Observed
 export class DeviceController {
@@ -72,6 +63,8 @@ export class DeviceController {
   // 本机 deviceId 注入（原 handleEvent 的「忽略自己」过滤：防自发现/自连，AGENTS 协议约束）
   getSelfDeviceId: () => string = () => '';
 
+  // 注意（P0-A3）：本方法必须**保持同步**（只更新状态 + 触发同步派发）。任何 await 都会让后续事件
+  // 越过未完成的状态更新（参考库 R5）；需要 IO 的动作请交给控制器用「发射后不管 + 幂等护栏」处理。
   handleEvent(event: NetEvent): void {
     const pktLen: number = event.packet === undefined || event.packet === null ? 0 : event.packet.length;
     console.info(`KDC event ${event.type ?? '?'} dev=${(event.deviceId ?? '').substring(0, 8)} pktLen=${pktLen}`);
@@ -180,15 +173,21 @@ export class DeviceController {
       }
       case 'error': {
         const em: string = event.errorMessage ?? '';
-        this.onErrorCleanup(event.deviceId ?? '', event.errorCode ?? 0, em);
+        const ec: number = event.errorCode ?? 0;
+        this.onErrorCleanup(event.deviceId ?? '', ec, em);
+        // B-3：统一 `KC_E<code>` 文本 + 按 disposition 分级（FatalLink 才用户可见；其余只记日志）
+        const text: string = formatKcError(ec, em);
         if (em.includes('rate limited')) {
-          this.log('连接过于频繁，请稍后重试（rate limited）');
+          this.log(`连接过于频繁，请稍后重试（${text}）`);
         } else if (em.includes('certificate mismatch')) {
-          this.log('对端证书与登记不符，需重新配对（certificate mismatch）');
+          this.log(`对端证书与登记不符，需重新配对（${text}）`);
         } else {
-          this.log(`error ${event.errorCode}: ${em}`);
+          this.log(`${nameOf(ec)} / ${text}`);
         }
-        this.pairSessionOnError(event.deviceId ?? '', event.errorCode ?? 0, em);
+        if (uiNoticeFor(ec)) {
+          this.showNotice('error', text, true, ec);
+        }
+        this.pairSessionOnError(event.deviceId ?? '', ec, em);
         break;
       }
       default:
@@ -308,13 +307,12 @@ export class DeviceController {
 
   unpairDevice(d: DeviceItem): void {
     this.log(`unpair ${d.id}`);
-    const unpairBody: PairRequestBody = { pair: false };
-    const unpairPkt: PairRequestPacket = { id: Date.now(), type: 'kdeconnect.pair', body: unpairBody };
+    // B-2：改走 native 原语 —— native 侧发 `{pair:false}` **并清本侧信任**（AGENTS：解除配对 = unpair + 本侧置未配对）
     try {
-      const ok: boolean = this.sendPacket(d.id, JSON.stringify(unpairPkt) + '\n');
-      this.log(ok ? 'unpair sent' : 'unpair not sent (conn not encrypted?)');
+      const ok: boolean = KcBridge.unpair(d.id);
+      this.log(ok ? 'unpair sent (native primitive; trust cleared)' : 'unpair: peer unreached (trust cleared locally)');
     } catch (e) {
-      this.log('unpair send failed: ' + (e instanceof Error ? e.message : 'unknown'));
+      this.log('unpair failed: ' + (e instanceof Error ? e.message : 'unknown'));
     }
     this.handleUnpaired(d.id);
     this.routerForgetPeer(d.id);
@@ -326,21 +324,39 @@ export class DeviceController {
       const r: RememberedDevice = { id: t.id, name: t.name, paired: t.paired };
       return r;
     });
-    this.log(`trust store: ${this.trustedDevices.length} device(s)`);
-    for (const t of this.trustedDevices) {
-      if (t.certPem.length > 0) {
-        try {
-          this.setTrustedCertificate(t.id, t.certPem);
-        } catch (e) {
-          this.log(`pin rehydrate failed: ${t.id}`);
-        }
-      }
-    }
+    this.log(`trust store: ${this.trustedDevices.length} device(s) loaded`);
     this.trustLoaded = true;
     for (const p of this.pendingKnown) {
       this.rememberKnown(p.id, p.name);
     }
     this.pendingKnown = [];
+  }
+
+  /**
+   * 把已加载的信任证书登记到 native（pin）——**必须在页面注入 setTrustedCertificate 之后调用**。
+   * 2026-11-08 实测根因：aboutToAppear 里 `await TrustStore.load()` + rehydrateTrust 早于注入块执行，
+   * 那时 `setTrustedCertificate` 还是默认空实现 ⇒ pin 从未落到 native ⇒ 入向文件被
+   * Rust 侧 payload 准入以 "payload rejected: device not paired/trusted"（error 13/5）拒绝。
+   */
+  applyTrustPins(): void {
+    let pinned: number = 0;
+    const noCert: string[] = [];
+    for (const t of this.trustedDevices) {
+      if (t.certPem.length > 0) {
+        try {
+          this.setTrustedCertificate(t.id, t.certPem);
+          pinned++;
+        } catch (e) {
+          this.log(`pin rehydrate failed: ${t.id}`);
+        }
+      } else {
+        noCert.push(t.id.substring(0, 8));
+      }
+    }
+    console.info(`KDC trust pins: ${pinned}/${this.trustedDevices.length} applied`
+      + (noCert.length > 0 ? `, missing cert: ${noCert.join(',')}` : ''));
+    this.log(`trust pins: ${pinned}/${this.trustedDevices.length}`
+      + (noCert.length > 0 ? ` (missing cert: ${noCert.join(',')})` : ''));
   }
 
   isTrusted(deviceId: string): boolean {

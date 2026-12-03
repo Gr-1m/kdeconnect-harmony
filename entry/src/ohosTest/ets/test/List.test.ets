@@ -10,9 +10,18 @@ import mousepadInputTest from './MousepadInput.test';
 import remoteInputKeymapTest from './RemoteInputKeymap.test';
 import remoteInputPluginTest from './RemoteInputPlugin.test';
 import notificationTest from './Notification.test';
+import notificationPublishPlanTest from './NotificationPublishPlan.test';
 import notificationPluginTest from './NotificationPlugin.test';
 import payloadControllerTest from './PayloadController.test';
 import trustCodecTest from './TrustCodec.test';
+import payloadLogicTest from './PayloadLogic.test';
+import pluginEventBusTest from './PluginEventBus.test';
+import pluginDefaultsTest from './PluginDefaults.test';
+import contractVersionTest from './ContractVersion.test';
+import kcErrorTest from './KcError.test';
+import eventKindTest from './EventKind.test';
+import shareIntentTest from './ShareIntent.test';
+import kcBridgeContractTest from './KcBridgeContract.test';
 
 export default function testsuite(): void {
   packetRouterTest();
@@ -23,7 +32,16 @@ export default function testsuite(): void {
   remoteInputKeymapTest();
   remoteInputPluginTest();
   notificationTest();
+  notificationPublishPlanTest();
   notificationPluginTest();
   payloadControllerTest();
   trustCodecTest();
+  payloadLogicTest();
+  pluginEventBusTest();
+  pluginDefaultsTest();
+  contractVersionTest();
+  kcErrorTest();
+  eventKindTest();
+  shareIntentTest();
+  kcBridgeContractTest();
 }

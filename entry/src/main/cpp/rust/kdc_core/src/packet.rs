@@ -18,6 +18,8 @@ pub struct DeviceInfo {
     pub device_name: String,
     pub device_type: String,
     pub tcp_port: u16,
+    /// `protocolVersion`（缺失/非数字 → 0）。用于「加密通道内二次 identity 必须与首次一致」的校验。
+    pub protocol_version: i32,
 }
 
 /// `PacketIO::extractFrame` 的返回值。
@@ -56,27 +58,42 @@ pub enum FrameScan {
 
 /// 只扫描、不分配、不改写（R-OPT-1）：语义与 `extract_frame` 完全一致 ——
 /// 供 FFI 侧直接对调用方缓冲做一次扫描，避免 `from_utf8(..).to_string()` + `to_owned()` 两次拷贝。
-pub fn scan_frame(buf: &[u8], max_size: usize) -> FrameScan {
+///
+/// **游标版（`from`）**：调用方可保证 `buf[..from]` 在此前的调用中已确认「不含 `'\n'`」
+/// （即那一段是新数据到来前就扫过的前缀），本函数只从 `from` 起找帧尾。
+/// 这让「一条超长行分多次到达」的总扫描量从 O(n²) 降为 O(n)
+/// （实测：32 MiB 无换行帧若每轮从头扫，单连接就要烧 ~100 s CPU）。
+pub fn scan_frame_from(buf: &[u8], max_size: usize, from: usize) -> FrameScan {
     if buf.is_empty() {
         return FrameScan::Half;
     }
-    match buf.iter().position(|&b| b == b'\n') {
+    let from = from.min(buf.len());
+    match buf[from..].iter().position(|&b| b == b'\n') {
         None => {
             if buf.len() > max_size {
-                FrameScan::DroppedOversize { consumed: buf.len() }
+                FrameScan::DroppedOversize {
+                    consumed: buf.len(),
+                }
             } else {
                 FrameScan::Half
             }
         }
-        Some(pos) => {
-            let frame_len = pos + 1;
+        Some(rel) => {
+            let frame_len = from + rel + 1;
             if frame_len > max_size {
-                FrameScan::DroppedOversize { consumed: frame_len }
+                FrameScan::DroppedOversize {
+                    consumed: frame_len,
+                }
             } else {
                 FrameScan::Frame { len: frame_len }
             }
         }
     }
+}
+
+/// [`scan_frame_from`] 的 `from = 0` 特化（每次从头扫；缓冲较小时足够）。
+pub fn scan_frame(buf: &[u8], max_size: usize) -> FrameScan {
+    scan_frame_from(buf, max_size, 0)
 }
 
 pub fn extract_frame(buf: &mut String, max_size: usize) -> FrameOutcome {
@@ -161,12 +178,38 @@ pub fn build_identity(
 /// deviceId 格式校验：`^[a-zA-Z0-9_-]{32,38}$`（协议三端一致，且 = 证书 CN）。
 ///
 /// 长度按字节计，与 C++ `std::string::size()` 一致。
+/// 入向文本字段上限（字符数）：与出向 `sanitize_device_name` 的 32 上限对齐。
+pub const INCOMING_TEXT_MAX_CHARS: usize = 32;
+
+/// 入向文本清洗（`deviceName` / `deviceType`）：**剥掉控制字符**（含 `\n`/`\r`/`\t`/ESC/DEL）
+/// 并按字符数截断；保留 Unicode/emoji 与可见语义。
+///
+/// 与出向 `sanitize_device_name` 的区别：出向还会去掉 `"',;:.!?()[]<>` 等可见标点（那是「我方设备名」口径），
+/// 入向**不改可见语义**，只防控制字符注入 hilog/UI 与超长字段（MSG261 §3 裁决 (a)）。
+pub fn sanitize_incoming_text(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect()
+}
+
 pub fn is_valid_device_id(id: &str) -> bool {
     if id.len() < 32 || id.len() > 38 {
         return false;
     }
     id.bytes()
         .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// 数值字段兼容：`number` 或数字字符串（上游坑：Android 端经 `optString` 读 int 字段会以
+/// 字符串回发，见 kdeconnect-oh `01 §2` / `09 §7`）。发送侧一律输出 number。
+fn as_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
 }
 
 /// 解析 identity 帧。语义与 C++ `PacketIO::parseIdentity` 等价：
@@ -192,17 +235,25 @@ pub fn parse_identity(json: &str) -> Option<DeviceInfo> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let device_name = field("deviceName")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let device_type = field("deviceType")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let device_name = sanitize_incoming_text(
+        field("deviceName")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        INCOMING_TEXT_MAX_CHARS,
+    );
+    let device_type = sanitize_incoming_text(
+        field("deviceType")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        INCOMING_TEXT_MAX_CHARS,
+    );
     let tcp_port = field("tcpPort")
-        .and_then(Value::as_f64)
+        .and_then(as_number)
         .map(|port| port as u16) // 合法域 0..=65535 内与 C++ static_cast<uint16_t> 等价
+        .unwrap_or(0);
+    let protocol_version = field("protocolVersion")
+        .and_then(as_number)
+        .map(|version| version as i32)
         .unwrap_or(0);
 
     // deviceId 必须存在且格式合法（REVIEW §4 P2-4：格式校验一处收口）
@@ -215,6 +266,7 @@ pub fn parse_identity(json: &str) -> Option<DeviceInfo> {
         device_name,
         device_type,
         tcp_port,
+        protocol_version,
     })
 }
 
@@ -250,7 +302,7 @@ pub fn parse_packet(json: &str) -> Option<ParsedPacket> {
 
     let payload_size = root
         .get("payloadSize")
-        .and_then(Value::as_f64)
+        .and_then(as_number)
         .map(|size| size as i64)
         .unwrap_or(0);
 
@@ -258,7 +310,7 @@ pub fn parse_packet(json: &str) -> Option<ParsedPacket> {
         .get("payloadTransferInfo")
         .and_then(Value::as_object)
         .and_then(|info| info.get("port"))
-        .and_then(Value::as_f64)
+        .and_then(as_number)
         .map(|port| port as u16) // 合法域内与 C++ static_cast<uint16_t> 等价
         .unwrap_or(0);
 
@@ -331,11 +383,51 @@ mod tests {
     }
 
     #[test]
+    fn incoming_text_sanitizer_strips_control_keeps_visible() {
+        assert_eq!(sanitize_incoming_text("Phone\nX", 32), "PhoneX");
+        assert_eq!(
+            sanitize_incoming_text("a\r\nb\t c\u{1b}[31m", 32),
+            "ab c[31m"
+        );
+        assert_eq!(sanitize_incoming_text("\u{7f}del", 32), "del");
+        assert_eq!(sanitize_incoming_text("手机📱", 32), "手机📱");
+        assert_eq!(
+            sanitize_incoming_text(&"x".repeat(100), 32).chars().count(),
+            32
+        );
+        assert_eq!(
+            sanitize_incoming_text(&"📱".repeat(100), 32)
+                .chars()
+                .count(),
+            32
+        );
+    }
+
+    #[test]
+    fn scan_from_only_looks_at_new_bytes() {
+        // 前缀已确认无 '\n' ⇒ 只从游标处找帧尾（帧长仍按缓冲起点计算）。
+        assert!(matches!(
+            scan_frame_from(b"0123456789\n", 1024, 5),
+            FrameScan::Frame { len: 11 }
+        ));
+        // 前缀未扫过时不得跳过已存在的 '\n'。
+        assert!(matches!(
+            scan_frame_from(b"a\n", 1024, 0),
+            FrameScan::Frame { len: 2 }
+        ));
+        // 游标越界按长度截断（防御式）。
+        assert!(matches!(scan_frame_from(b"abc", 1024, 99), FrameScan::Half));
+    }
+
+    #[test]
     fn extract_frame_oversize_dropped() {
         // 超限帧：按「非法行丢弃」（防 OOM，P2-1）；后续正常帧不受影响
         let mut buf = "123456\nok\n".to_string();
         assert_eq!(extract_frame(&mut buf, 4), FrameOutcome::DroppedOversize);
-        assert_eq!(extract_frame(&mut buf, 4), FrameOutcome::Frame("ok\n".to_string()));
+        assert_eq!(
+            extract_frame(&mut buf, 4),
+            FrameOutcome::Frame("ok\n".to_string())
+        );
     }
 
     #[test]
@@ -354,7 +446,8 @@ mod tests {
 
     #[test]
     fn parse_packet_payload_fields() {
-        let json = "{\"id\":0,\"type\":\"kdeconnect.share.request\",\"body\":{\"filename\":\"a.png\"},\
+        let json =
+            "{\"id\":0,\"type\":\"kdeconnect.share.request\",\"body\":{\"filename\":\"a.png\"},\
                     \"payloadSize\":882,\"payloadTransferInfo\":{\"port\":1739}}";
         let pkt = parse_packet(json).expect("应解析成功");
         assert_eq!(pkt.r#type, "kdeconnect.share.request");
@@ -391,14 +484,14 @@ mod tests {
     #[test]
     fn device_id_validation() {
         let rows: &[(&str, bool)] = &[
-            ("0123456789abcdef0123456789abcdef", true), // 32 hex
-            ("0123456789abcdef0123456789abcde-", true), // '-' 合法
-            ("0123456789abcdef0123456789abcde_", true), // '_' 合法
-            ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", true), // 大写
-            ("0123456789abcdef0123456789abcde", false), // 31 位
-            ("0123456789abcdef0123456789abcdef0", true), // 33 位（32..38 区间内）
+            ("0123456789abcdef0123456789abcdef", true),   // 32 hex
+            ("0123456789abcdef0123456789abcde-", true),   // '-' 合法
+            ("0123456789abcdef0123456789abcde_", true),   // '_' 合法
+            ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", true),   // 大写
+            ("0123456789abcdef0123456789abcde", false),   // 31 位
+            ("0123456789abcdef0123456789abcdef0", true),  // 33 位（32..38 区间内）
             ("0123456789abcdef0123456789abcdef01", true), // 34 位仍合法（≤38）
-            ("0123456789abcdef0123456789abcd.f", false), // 非法字符
+            ("0123456789abcdef0123456789abcd.f", false),  // 非法字符
             ("", false),
         ];
         for (id, ok) in rows {
@@ -467,10 +560,7 @@ mod tests {
         let wrong_type = ok.replace("kdeconnect.identity", "kdeconnect.ping");
         assert_eq!(parse_identity(&wrong_type), None);
         // 缺 body → 失败；非法 JSON → 失败
-        assert_eq!(
-            parse_identity("{\"type\":\"kdeconnect.identity\"}"),
-            None
-        );
+        assert_eq!(parse_identity("{\"type\":\"kdeconnect.identity\"}"), None);
         assert_eq!(parse_identity("{\"id\":0"), None);
     }
 
@@ -499,7 +589,10 @@ mod tests {
             "kdeconnect-meta/schemas/kdeconnect.identity.json",
             "../../../../../../KDE_connect_hap/kdeconnect-meta/schemas/kdeconnect.identity.json",
         ];
-        CANDS.iter().map(std::path::PathBuf::from).find(|p| p.exists())
+        CANDS
+            .iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.exists())
     }
 
     #[test]
@@ -520,7 +613,10 @@ mod tests {
             let ok = match *t {
                 "string" => got.is_string(),
                 "number" => got.is_number(),
-                "array" => got.as_array().map(|a| a.iter().all(|x| x.is_string())).unwrap_or(false),
+                "array" => got
+                    .as_array()
+                    .map(|a| a.iter().all(|x| x.is_string()))
+                    .unwrap_or(false),
                 other => panic!("未知期望类型 {other}"),
             };
             assert!(ok, "字段 {k} 的类型不符合 schema（期望 {t}）");
@@ -537,10 +633,16 @@ mod tests {
                     assert!(v.get(key).is_some(), "活体 schema：缺顶层必需字段 {key}");
                 }
             }
-            if let Some(req) = sch["properties"]["body"].get("required").and_then(Value::as_array) {
+            if let Some(req) = sch["properties"]["body"]
+                .get("required")
+                .and_then(Value::as_array)
+            {
                 for k in req {
                     let key = k.as_str().expect("body.required 项应为字符串");
-                    assert!(body.get(key).is_some(), "活体 schema：body 缺必需字段 {key}");
+                    assert!(
+                        body.get(key).is_some(),
+                        "活体 schema：body 缺必需字段 {key}"
+                    );
                 }
             }
         }
@@ -551,16 +653,18 @@ mod tests {
         let caps_in = vec!["kdeconnect.ping".to_string()];
         let caps_out = vec!["kdeconnect.share.request".to_string()];
         let frame = build_identity(VALID_ID, "My Phone", "phone", 1716, 8, &caps_in, &caps_out);
-        assert!(frame.ends_with('\n'), "帧尾必须带换行（协议以 \\n 分隔 packet）");
-        let info = parse_identity(&frame).expect("自建 identity 帧必须能被解析（跨端互操作的最低要求）");
+        assert!(
+            frame.ends_with('\n'),
+            "帧尾必须带换行（协议以 \\n 分隔 packet）"
+        );
+        let info =
+            parse_identity(&frame).expect("自建 identity 帧必须能被解析（跨端互操作的最低要求）");
         assert_eq!(info.device_id, VALID_ID);
         assert_eq!(info.device_name, "My Phone");
         assert_eq!(info.device_type, "phone");
         assert_eq!(info.tcp_port, 1716);
         assert!(is_valid_device_id(&info.device_id));
     }
-
-
 
     /// `tcpPort`：schema **未声明**该字段（additionalProperties 未声明 ⇒ 默认允许），
     /// 但 KDE 与 Android 参考实现**都发**（Android `LanLinkProvider`：
@@ -571,5 +675,27 @@ mod tests {
         let frame = build_identity(VALID_ID, "D", "phone", 1739, 8, &[], &[]);
         let v: Value = serde_json::from_str(frame.trim_end()).unwrap();
         assert_eq!(v["body"]["tcpPort"], Value::Number(1739.into()));
+    }
+
+    /// 数值字段双兼容（kdeconnect-oh `01 §2`/`09 §7`）：Android 端经 `optString` 读 int
+    /// 会以字符串回发；接受 number 与数字字符串，发送侧仍输出 number。
+    #[test]
+    fn numeric_fields_accept_numeric_strings() {
+        let identity = format!(
+            "{{\"id\":0,\"type\":\"kdeconnect.identity\",\"version\":8,\"body\":{{\
+             \"deviceId\":\"{VALID_ID}\",\"deviceName\":\"Dev\",\"deviceType\":\"phone\",\
+             \"tcpPort\":\"1716\",\"protocolVersion\":8,\"incomingCapabilities\":[],\
+             \"outgoingCapabilities\":[]}}}}"
+        );
+        assert_eq!(
+            parse_identity(&identity).expect("string tcpPort").tcp_port,
+            1716
+        );
+
+        let packet = "{\"id\":1,\"type\":\"kdeconnect.share.request\",\"body\":{},\
+                      \"payloadSize\":\"42\",\"payloadTransferInfo\":{\"port\":\"1739\"}}";
+        let parsed = parse_packet(packet).expect("string payload metadata");
+        assert_eq!(parsed.payload_size, 42);
+        assert_eq!(parsed.payload_port, 1739);
     }
 }

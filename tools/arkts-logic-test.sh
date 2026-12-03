@@ -30,6 +30,9 @@ copy() {
       -e "s|from '\.\./\.\./\.\./main/ets/plugins/|from './|" \
       -e "s|from '\.\./\.\./\.\./main/ets/model/|from './|" \
       -e "s|from '\.\./\.\./\.\./main/ets/common/|from './|" \
+      -e "s|from '\.\./\.\./\.\./main/ets/state/|from './|" \
+      -e "s|from '\.\./plugins/|from './|" \
+      -e "s|from '\.\./state/|from './|" \
       -e "s|from '\.\./model/|from './|" \
       -e "s|from '\.\./common/|from './|" \
       "$1" > "$SRC/$2"
@@ -45,14 +48,34 @@ copy "$M/MprisModels.ets"        MprisModels.ts
 copy "$M/SystemVolumeModels.ets" SystemVolumeModels.ts
 copy "$M/NotificationModels.ets" NotificationModels.ts
 copy "$M/TrustModels.ets"         TrustModels.ts
+copy "$M/PayloadModels.ets"      PayloadModels.ts
+copy "$M/PayloadLogic.ets"       PayloadLogic.ts
 copy "$C/NotificationStore.ets"  NotificationStore.ts
+copy "$C/NotificationPublishPlan.ets" NotificationPublishPlan.ts
 copy "$C/TrustCodec.ets"         TrustCodec.ts
+copy "$C/PluginDefaults.ets"     PluginDefaults.ts
+copy "$C/ContractVersion.ets"    ContractVersion.ts
+copy "$C/KcError.ets"           KcError.ts
+copy "$C/EventKind.ets"         EventKind.ts
+copy "$C/EventShapes.ets"       EventShapes.ts
+copy "$C/ShareIntent.ets"        ShareIntent.ts
+copy "$REPO/entry/src/main/ets/state/PluginEventBus.ets" PluginEventBus.ts
+copy "$REPO/entry/src/main/ets/plugins/PluginRegistry.ets" PluginRegistry.ts
+copy "$REPO/entry/src/main/ets/plugins/PluginHost.ets" PluginHost.ts
 copy "$T/MousepadThrottle.test.ets"  MousepadThrottle.test.ts
 copy "$T/MousepadInput.test.ets"     MousepadInput.test.ts
 copy "$T/RemoteInputKeymap.test.ets" RemoteInputKeymap.test.ts
 copy "$T/RemoteInputPlugin.test.ets" RemoteInputPlugin.test.ts
 copy "$T/Notification.test.ets"      Notification.test.ts
+copy "$T/NotificationPublishPlan.test.ets" NotificationPublishPlan.test.ts
 copy "$T/TrustCodec.test.ets"        TrustCodec.test.ts
+copy "$T/PayloadLogic.test.ets"      PayloadLogic.test.ts
+copy "$T/PluginEventBus.test.ets"    PluginEventBus.test.ts
+copy "$T/PluginDefaults.test.ets"    PluginDefaults.test.ts
+copy "$T/ContractVersion.test.ets"   ContractVersion.test.ts
+copy "$T/KcError.test.ets"           KcError.test.ts
+copy "$T/EventKind.test.ets"         EventKind.test.ts
+copy "$T/ShareIntent.test.ets"       ShareIntent.test.ts
 
 cp "$REPO/tools/logic-test/hypium.ts"    "$SRC/hypium.ts"
 cp "$REPO/tools/logic-test/arkui-shim.ts" "$SRC/arkui-shim.ts"

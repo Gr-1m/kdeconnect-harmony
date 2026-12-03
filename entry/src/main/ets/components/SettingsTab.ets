@@ -8,6 +8,14 @@ import { OptionPill } from './OptionPill';
 import { THEME_FOLLOW_SYSTEM, THEME_LIGHT, THEME_DARK, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../common/AppSettings';
 
 // 设置 Tab：本机身份与协议信息 + 可自定义设备名称 / 主题（跟随系统·亮·暗）/ 语言（默认跟随系统）。
+// P1-3 设置页「插件开关」行（契约 defaultEnabled 的 UI 默认开关；不改能力广告）
+export interface PluginSwitchRow {
+  key: string;
+  label: string;
+  on: boolean;
+  isDefault: boolean;
+}
+
 @Component
 export struct SettingsTab {
   @Prop deviceId: string = '';
@@ -19,7 +27,12 @@ export struct SettingsTab {
   @Prop themeMode: number = THEME_FOLLOW_SYSTEM;
   @Prop language: string = LANG_SYSTEM;
   @Prop immersive: boolean = false;
+  @Prop settingsSection: number = 0;
+  // P1-3：插件默认开关行（Index 依据 SettingsController + 契约默认生成；含 on 状态 ⇒ 变化即重建）
+  @Prop pluginSwitchRows: PluginSwitchRow[] = [];
   cardMaterial: uiMaterial.Material | undefined = undefined;
+  onTogglePlugin: (key: string, on: boolean) => void = (_key: string, _on: boolean) => {
+  };
   onRenameDevice: (name: string) => void = () => {
   };
   // 「使用系统名称」：把设备名回填为系统设备名称
@@ -145,6 +158,7 @@ export struct SettingsTab {
   // @Builder 的参数不变时会跳过重建，表现为"点击有效但高亮不跟随"。
   build() {
     Column({ space: 12 }) {
+      if (this.settingsSection === 0) {
         // 设备名称（可自定义）
         GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
           Column({ space: 10 }) {
@@ -173,7 +187,6 @@ export struct SettingsTab {
                 })
             }
             .width('100%')
-            // 系统设备名称（只读）+ 一键回填：设备名默认就是它，用户改过之后也能恢复
             if (this.systemName.length > 0) {
               Row({ space: 8 }) {
                 Text($r('app.string.settings_system_name_label'))
@@ -201,7 +214,7 @@ export struct SettingsTab {
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
-
+      } else if (this.settingsSection === 1) {
         // 主题
         GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
           Column({ space: 10 }) {
@@ -234,7 +247,7 @@ export struct SettingsTab {
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
-
+      } else if (this.settingsSection === 2) {
         // 语言（默认跟随系统）
         GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
           Column({ space: 10 }) {
@@ -267,88 +280,64 @@ export struct SettingsTab {
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
-
-        // 本机信息
+      } else if (this.settingsSection === 3) {
         GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
           Column({ space: 12 }) {
-            this.infoRow($r('app.string.settings_app_name'), 'KDE Connect', false)
-            this.infoRow($r('app.string.settings_app_version'), this.appVersion(), false)
-            this.infoRow($r('app.string.settings_device_id'), this.deviceId, true)
+            this.sectionTitle($r('app.string.settings_advanced'))
             this.infoRow($r('app.string.settings_protocol_version'), '8', false)
             this.infoRow($r('app.string.settings_ports'), 'UDP 1716 · TCP 1716-1764', false)
             this.infoRow($r('app.string.settings_status'), this.statusText, false)
+            // P1-3：插件默认开关（契约 defaultEnabled；关 ⇒ 该插件不发出，但不影响能力广告）
+            this.sectionTitle($r('app.string.settings_plugins'))
+            ForEach(this.pluginSwitchRows, (row: PluginSwitchRow) => {
+              Row({ space: 12 }) {
+                Column({ space: 2 }) {
+                  Text(row.label)
+                    .fontSize(13)
+                    .fontColor($r('app.color.text_primary'))
+                  Text(row.isDefault ? $r('app.string.settings_plugin_default_on')
+                    : $r('app.string.settings_plugin_customized'))
+                    .fontSize(10)
+                    .fontColor($r('app.color.text_muted'))
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: row.on })
+                  .onChange((isOn: boolean) => {
+                    this.onTogglePlugin(row.key, isOn);
+                  })
+              }
+              .width('100%')
+              .padding({ top: 6, bottom: 6 })
+            }, (row: PluginSwitchRow) => `pl_${row.key}_${row.on ? '1' : '0'}`)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
-
-        // 关于（编排对齐参考实现 ohtotptoken 的「关于」页）：开源仓库 / 邮箱 / 贡献者 / 版本号，
-        // 最下方是备案号链接位。邮箱与备案号目前都留空，等有信息再填。
+      } else if (this.settingsSection === 4) {
         GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
           Column({ space: 12 }) {
-            this.sectionTitle($r('app.string.settings_about'))
-            // 开源仓库：两个远端都可点（Hyperlink 直接交给系统浏览器打开）
-            Column({ space: 6 }) {
-              Text($r('app.string.settings_about_repo'))
-                .fontSize(12)
-                .fontColor($r('app.color.text_secondary'))
-              // 仅文字展示（不再可点）；两个仓库名的起始位置由标签固定宽度对齐
-              this.indentedTextRow('GitCode', 'Gr1m/kdeconnect-harmony')
-              this.indentedTextRow('GitHub', 'Gr-1m/kdeconnect-harmony')
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-
-            // 贡献者：名字可点，点击弹小窗展示邮箱（邮箱不列在页面上，避免被抓取；暂未公开时提示）
-            Row({ space: 10 }) {
-              Text($r('app.string.settings_about_contributors'))
-                .fontSize(12)
-                .fontColor($r('app.color.text_secondary'))
-                .width(96)
-              Text('@Gr%1m')
-                .fontSize(12)
-                .fontColor($r('app.color.accent_text'))
-                .decoration({ type: TextDecorationType.Underline, color: $r('app.color.accent_text') })
-                .bindPopup(this.emailPopupShown, {
-                  message: this.contribEmailText(),
-                  placement: Placement.Bottom,
-                  onStateChange: (e: PopupStateChangeParam): void => {
-                    this.emailPopupShown = e.isVisible;
-                  }
-                })
-                .onClick(() => {
-                  this.emailPopupShown = true;
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
+            this.sectionTitle($r('app.string.settings_drawer_info'))
+            this.infoRow($r('app.string.settings_app_name'), 'KDE Connect', false)
+            this.infoRow($r('app.string.settings_app_version'), this.appVersion(), false)
+            this.infoRow($r('app.string.settings_device_id'), this.deviceId, true)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+      } else if (this.settingsSection === 5) {
+        GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
+          Column({ space: 12 }) {
+            this.sectionTitle($r('app.string.settings_drawer_about'))
+            this.indentedTextRow('GitCode', 'Gr1m/kdeconnect-harmony')
+            this.indentedTextRow('GitHub', 'Gr-1m/kdeconnect-harmony')
             this.infoRow($r('app.string.settings_about_version'), this.appVersion(), false)
-
-            // 备案号链接位（效仿参考实现：文案 + 可点链接，点击交给系统浏览器打开备案系统）。
-            // 目前尚无备案号 ⇒ 点击前＝「工信部备案查询」(灰)；点击后＝「已打开 · …」(强调色)。
-            // 拿到备案号后把两个文案换成「粤ICP备xxxxxxx号-x」即可，结构不用动。
-            Row() {
-              Text(this.icpOpened
-                ? $r('app.string.settings_about_icp_opened')
-                : $r('app.string.settings_about_icp_query'))
-                .fontSize(12)
-                .fontColor(this.icpOpened ? $r('app.color.accent_text') : $r('app.color.text_muted'))
-                .decoration({
-                  type: TextDecorationType.Underline,
-                  color: this.icpOpened ? $r('app.color.accent_text') : $r('app.color.text_muted')
-                })
-                .onClick(() => {
-                  this.icpOpened = true;
-                  this.openUrl('https://beian.miit.gov.cn/');
-                })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
       }
+    }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }

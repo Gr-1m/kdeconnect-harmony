@@ -27,8 +27,7 @@
     {
       "name": "address_pending",
       "value": "等待地址…"
-    }
-,
+    },
     {
       "name": "select_device_hint",
       "value": "请选择设备查看功能"
@@ -82,20 +81,12 @@
       "value": "日志"
     },
     {
-      "name": "files_hint_no_device",
-      "value": "连接设备后即可收发文件"
-    },
-    {
       "name": "files_hint_pending",
       "value": "文件传输功能开发中（等待 payload 通道）"
     },
     {
       "name": "files_received",
       "value": "收到的文件"
-    },
-    {
-      "name": "files_save_path",
-      "value": "保存在 App 私有目录，可通过「另存为」导出"
     },
     {
       "name": "settings_app_name",
@@ -242,6 +233,10 @@
       "value": "历史记录"
     },
     {
+      "name": "files_empty_records",
+      "value": "暂无记录"
+    },
+    {
       "name": "files_action_save",
       "value": "保存"
     },
@@ -252,14 +247,6 @@
     {
       "name": "files_action_cancel",
       "value": "取消"
-    },
-    {
-      "name": "files_send_title",
-      "value": "发送文件"
-    },
-    {
-      "name": "files_action_send",
-      "value": "选择文件并发送"
     },
     {
       "name": "connect_connecting",
@@ -384,6 +371,30 @@
     {
       "name": "file_attr_dir",
       "value": "方向"
+    },
+    {
+      "name": "file_attr_location",
+      "value": "位置"
+    },
+    {
+      "name": "file_location_album",
+      "value": "相册（系统图库）"
+    },
+    {
+      "name": "file_location_app",
+      "value": "应用内目录"
+    },
+    {
+      "name": "file_location_pending",
+      "value": "待处置（仍在应用内）"
+    },
+    {
+      "name": "file_location_gone",
+      "value": "文件已不存在"
+    },
+    {
+      "name": "file_location_hint",
+      "value": "可用「另存为 / 导出」放到系统「文件」App 可见的位置"
     },
     {
       "name": "file_dir_receive",
@@ -634,20 +645,24 @@
       "value": "暂未公开"
     },
     {
-      "name": "files_received_open",
-      "value": "已接收"
-    },
-    {
-      "name": "files_received_dialog_title",
-      "value": "已接收的文件"
-    },
-    {
-      "name": "files_received_empty",
-      "value": "还没有接收过文件"
-    },
-    {
       "name": "action_close",
       "value": "关闭"
+    },
+    {
+      "name": "unpair_remembered_confirm_title",
+      "value": "解除配对"
+    },
+    {
+      "name": "unpair_remembered_confirm_msg",
+      "value": "仅解除本地信任，不会通知对端（设备离线）"
+    },
+    {
+      "name": "toast_unpair_remembered_ok",
+      "value": "已解除配对"
+    },
+    {
+      "name": "toast_unpair_remembered_fail",
+      "value": "解除配对失败"
     },
     {
       "name": "action_send_pick",
@@ -657,101 +672,213 @@
       "name": "files_history_clear",
       "value": "清除历史"
     },
-      {
-        "name": "toast_history_cleared",
-        "value": "已清除接收历史"
-      },
-      {
-        "name": "remote_input_title",
-        "value": "远程输入"
-      },
-      {
-        "name": "remote_input_touchpad",
-        "value": "触控板"
-      },
-      {
-        "name": "remote_input_keyboard",
-        "value": "键盘"
-      },
-      {
-        "name": "remote_input_kb_ready",
-        "value": "对端键盘就绪"
-      },
-      {
-        "name": "remote_input_kb_idle",
-        "value": "对端键盘未就绪（仍可输入）"
-      },
-      {
-        "name": "remote_input_touch_hint",
-        "value": "拖动移动 · 点击左键 · 双指滚动"
-      },
-      {
-        "name": "remote_input_btn_left",
-        "value": "左键"
-      },
-      {
-        "name": "remote_input_btn_middle",
-        "value": "中键"
-      },
-      {
-        "name": "remote_input_btn_right",
-        "value": "右键"
-      },
-      {
-        "name": "remote_input_kb_hint",
-        "value": "输入的文字将作为按键发送"
-      },
-      {
-        "name": "remote_input_special_keys",
-        "value": "特殊键"
-      },
-      {
-        "name": "remote_input_no_device",
-        "value": "无已连接设备"
-      },
-      {
-        "name": "notification_count_suffix",
-        "value": "条通知"
-      },
-      {
-        "name": "notification_clear_all",
-        "value": "清空"
-      },
-      {
-        "name": "notification_empty",
-        "value": "暂无通知"
-      },
-      {
-        "name": "notification_unknown_app",
-        "value": "未知应用"
-      },
-      {
-        "name": "notification_dismiss",
-        "value": "关闭"
-      },
-      {
-        "name": "notification_section_title",
-        "value": "通知"
-      },
-      {
-        "name": "menu_unpair",
-        "value": "取消配对"
-      },
-      {
-        "name": "menu_send_ping",
-        "value": "发送 Ping"
-      },
-      {
-        "name": "menu_refresh",
-        "value": "刷新"
-      },
-      {
-        "name": "menu_add_by_ip",
-        "value": "通过 IP 添加"
-      },
-      {
-        "name": "msg_no_actions",
-        "value": "暂无操作"
-      }
-    ]
-  }
+    {
+      "name": "toast_history_cleared",
+      "value": "已清除接收历史"
+    },
+    {
+      "name": "remote_input_title",
+      "value": "远程输入"
+    },
+    {
+      "name": "remote_input_touchpad",
+      "value": "触控板"
+    },
+    {
+      "name": "remote_input_keyboard",
+      "value": "键盘"
+    },
+    {
+      "name": "remote_input_kb_ready",
+      "value": "对端键盘就绪"
+    },
+    {
+      "name": "remote_input_kb_idle",
+      "value": "对端键盘未就绪（仍可输入）"
+    },
+    {
+      "name": "remote_input_touch_hint",
+      "value": "拖动移动 · 点击左键 · 双指滚动"
+    },
+    {
+      "name": "remote_input_btn_left",
+      "value": "左键"
+    },
+    {
+      "name": "remote_input_btn_middle",
+      "value": "中键"
+    },
+    {
+      "name": "remote_input_btn_right",
+      "value": "右键"
+    },
+    {
+      "name": "remote_input_kb_hint",
+      "value": "输入的文字将作为按键发送"
+    },
+    {
+      "name": "remote_input_special_keys",
+      "value": "特殊键"
+    },
+    {
+      "name": "remote_input_no_device",
+      "value": "无已连接设备"
+    },
+    {
+      "name": "notification_count_suffix",
+      "value": "条通知"
+    },
+    {
+      "name": "notification_clear_all",
+      "value": "清空"
+    },
+    {
+      "name": "notification_empty",
+      "value": "暂无通知"
+    },
+    {
+      "name": "notification_unknown_app",
+      "value": "未知应用"
+    },
+    {
+      "name": "notification_dismiss",
+      "value": "关闭"
+    },
+    {
+      "name": "notification_section_title",
+      "value": "通知"
+    },
+    {
+      "name": "menu_unpair",
+      "value": "取消配对"
+    },
+    {
+      "name": "menu_send_ping",
+      "value": "发送 Ping"
+    },
+    {
+      "name": "menu_refresh",
+      "value": "刷新"
+    },
+    {
+      "name": "menu_add_by_ip",
+      "value": "通过 IP 添加"
+    },
+    {
+      "name": "msg_no_actions",
+      "value": "暂无操作"
+    },
+    {
+      "name": "file_notify_toggle",
+      "value": "接收文件通知"
+    },
+    {
+      "name": "file_autosave_toggle",
+      "value": "自动保存接收文件"
+    },
+    {
+      "name": "coming_soon",
+      "value": "即将支持"
+    },
+    {
+      "name": "settings_drawer_about",
+      "value": "关于"
+    },
+    {
+      "name": "settings_drawer_info",
+      "value": "设备信息"
+    },
+    {
+      "name": "drawer_no_discovered",
+      "value": "暂未发现设备"
+    },
+    {
+      "name": "settings_general",
+      "value": "通用"
+    },
+    {
+      "name": "settings_information",
+      "value": "信息"
+    },
+    {
+      "name": "settings_advanced",
+      "value": "高级设置"
+    },
+    {
+      "name": "settings_plugins",
+      "value": "插件开关"
+    },
+    {
+      "name": "settings_plugin_default_on",
+      "value": "默认"
+    },
+    {
+      "name": "settings_plugin_customized",
+      "value": "已自定义"
+    },
+    {
+      "name": "files_batch_unit",
+      "value": "文件"
+    },
+    {
+      "name": "files_batch_of_total",
+      "value": "占总字节"
+    },
+    {
+      "name": "files_batch_incomplete",
+      "value": "未完成"
+    },
+    {
+      "name": "files_peer_unfetched",
+      "value": "对端超时未取件"
+    },
+    {
+      "name": "files_batches",
+      "value": "接收批次"
+    },
+    {
+      "name": "files_pending_user",
+      "value": "待你处置"
+    },
+    {
+      "name": "files_saved_in_app",
+      "value": "已保存到应用内"
+    },
+    {
+      "name": "files_action_export",
+      "value": "导出"
+    },
+    {
+      "name": "files_album_need_permission",
+      "value": "保存到相册需要「图片和视频」权限，已先保存到应用内"
+    },
+    {
+      "name": "files_ended",
+      "value": "已结束（文件已不在）"
+    },
+    {
+      "name": "files_source_gone",
+      "value": "文件已不存在"
+    },
+    {
+      "name": "files_history_count",
+      "value": "共 %d 次"
+    },
+    {
+      "name": "files_history_recent",
+      "value": "最近"
+    },
+    {
+      "name": "files_history_clear_confirm",
+      "value": "确认清除全部接收历史？此操作不可撤销。"
+    },
+    {
+      "name": "files_action_open",
+      "value": "打开"
+    },
+    {
+      "name": "files_open_failed",
+      "value": "无法打开该文件"
+    }
+  ]
+}

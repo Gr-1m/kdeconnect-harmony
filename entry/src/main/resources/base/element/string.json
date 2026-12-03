@@ -39,8 +39,7 @@
     {
       "name": "address_pending",
       "value": "waiting for address…"
-    }
-,
+    },
     {
       "name": "select_device_hint",
       "value": "Select a device to open its actions"
@@ -94,20 +93,12 @@
       "value": "Logs"
     },
     {
-      "name": "files_hint_no_device",
-      "value": "Connect a device to send and receive files"
-    },
-    {
       "name": "files_hint_pending",
       "value": "File transfer is under development (payload channel pending)"
     },
     {
       "name": "files_received",
       "value": "Received Files"
-    },
-    {
-      "name": "files_save_path",
-      "value": "Saved in the app private directory; use Save as to export"
     },
     {
       "name": "settings_app_name",
@@ -254,6 +245,10 @@
       "value": "History"
     },
     {
+      "name": "files_empty_records",
+      "value": "No records yet"
+    },
+    {
       "name": "files_action_save",
       "value": "Save"
     },
@@ -264,14 +259,6 @@
     {
       "name": "files_action_cancel",
       "value": "Cancel"
-    },
-    {
-      "name": "files_send_title",
-      "value": "Send a file"
-    },
-    {
-      "name": "files_action_send",
-      "value": "Choose file and send"
     },
     {
       "name": "connect_connecting",
@@ -404,6 +391,30 @@
     {
       "name": "file_attr_dir",
       "value": "Direction"
+    },
+    {
+      "name": "file_attr_location",
+      "value": "Location"
+    },
+    {
+      "name": "file_location_album",
+      "value": "Albums (system gallery)"
+    },
+    {
+      "name": "file_location_app",
+      "value": "App private directory"
+    },
+    {
+      "name": "file_location_pending",
+      "value": "Pending (in app storage)"
+    },
+    {
+      "name": "file_location_gone",
+      "value": "No longer available"
+    },
+    {
+      "name": "file_location_hint",
+      "value": "Use Save as / Export to put it where you can find it (Files app)"
     },
     {
       "name": "file_dir_receive",
@@ -654,20 +665,24 @@
       "value": "Not public yet"
     },
     {
-      "name": "files_received_open",
-      "value": "Received files"
-    },
-    {
-      "name": "files_received_dialog_title",
-      "value": "Received files"
-    },
-    {
-      "name": "files_received_empty",
-      "value": "No files received yet"
-    },
-    {
       "name": "action_close",
       "value": "Close"
+    },
+    {
+      "name": "unpair_remembered_confirm_title",
+      "value": "Unpair Device"
+    },
+    {
+      "name": "unpair_remembered_confirm_msg",
+      "value": "Only local trust will be removed. The offline device will not be notified."
+    },
+    {
+      "name": "toast_unpair_remembered_ok",
+      "value": "Unpaired"
+    },
+    {
+      "name": "toast_unpair_remembered_fail",
+      "value": "Failed to unpair"
     },
     {
       "name": "action_send_pick",
@@ -677,101 +692,213 @@
       "name": "files_history_clear",
       "value": "Clear history"
     },
-      {
-        "name": "toast_history_cleared",
-        "value": "Received history cleared"
-      },
-      {
-        "name": "remote_input_title",
-        "value": "Remote input"
-      },
-      {
-        "name": "remote_input_touchpad",
-        "value": "Touchpad"
-      },
-      {
-        "name": "remote_input_keyboard",
-        "value": "Keyboard"
-      },
-      {
-        "name": "remote_input_kb_ready",
-        "value": "Peer keyboard ready"
-      },
-      {
-        "name": "remote_input_kb_idle",
-        "value": "Peer keyboard idle (typing still works)"
-      },
-      {
-        "name": "remote_input_touch_hint",
-        "value": "Drag to move - tap to click - two fingers to scroll"
-      },
-      {
-        "name": "remote_input_btn_left",
-        "value": "Left"
-      },
-      {
-        "name": "remote_input_btn_middle",
-        "value": "Middle"
-      },
-      {
-        "name": "remote_input_btn_right",
-        "value": "Right"
-      },
-      {
-        "name": "remote_input_kb_hint",
-        "value": "Typed text is sent as keystrokes"
-      },
-      {
-        "name": "remote_input_special_keys",
-        "value": "Special keys"
-      },
-      {
-        "name": "remote_input_no_device",
-        "value": "No connected device"
-      },
-      {
-        "name": "notification_count_suffix",
-        "value": "notifications"
-      },
-      {
-        "name": "notification_clear_all",
-        "value": "Clear all"
-      },
-      {
-        "name": "notification_empty",
-        "value": "No notifications yet"
-      },
-      {
-        "name": "notification_unknown_app",
-        "value": "Unknown app"
-      },
-      {
-        "name": "notification_dismiss",
-        "value": "Dismiss"
-      },
-      {
-        "name": "notification_section_title",
-        "value": "Notifications"
-      },
-      {
-        "name": "menu_unpair",
-        "value": "Unpair"
-      },
-      {
-        "name": "menu_send_ping",
-        "value": "Send Ping"
-      },
-      {
-        "name": "menu_refresh",
-        "value": "Refresh"
-      },
-      {
-        "name": "menu_add_by_ip",
-        "value": "Add by IP"
-      },
-      {
-        "name": "msg_no_actions",
-        "value": "No actions available"
-      }
-    ]
-  }
+    {
+      "name": "toast_history_cleared",
+      "value": "Received history cleared"
+    },
+    {
+      "name": "remote_input_title",
+      "value": "Remote input"
+    },
+    {
+      "name": "remote_input_touchpad",
+      "value": "Touchpad"
+    },
+    {
+      "name": "remote_input_keyboard",
+      "value": "Keyboard"
+    },
+    {
+      "name": "remote_input_kb_ready",
+      "value": "Peer keyboard ready"
+    },
+    {
+      "name": "remote_input_kb_idle",
+      "value": "Peer keyboard idle (typing still works)"
+    },
+    {
+      "name": "remote_input_touch_hint",
+      "value": "Drag to move - tap to click - two fingers to scroll"
+    },
+    {
+      "name": "remote_input_btn_left",
+      "value": "Left"
+    },
+    {
+      "name": "remote_input_btn_middle",
+      "value": "Middle"
+    },
+    {
+      "name": "remote_input_btn_right",
+      "value": "Right"
+    },
+    {
+      "name": "remote_input_kb_hint",
+      "value": "Typed text is sent as keystrokes"
+    },
+    {
+      "name": "remote_input_special_keys",
+      "value": "Special keys"
+    },
+    {
+      "name": "remote_input_no_device",
+      "value": "No connected device"
+    },
+    {
+      "name": "notification_count_suffix",
+      "value": "notifications"
+    },
+    {
+      "name": "notification_clear_all",
+      "value": "Clear all"
+    },
+    {
+      "name": "notification_empty",
+      "value": "No notifications yet"
+    },
+    {
+      "name": "notification_unknown_app",
+      "value": "Unknown app"
+    },
+    {
+      "name": "notification_dismiss",
+      "value": "Dismiss"
+    },
+    {
+      "name": "notification_section_title",
+      "value": "Notifications"
+    },
+    {
+      "name": "menu_unpair",
+      "value": "Unpair"
+    },
+    {
+      "name": "menu_send_ping",
+      "value": "Send Ping"
+    },
+    {
+      "name": "menu_refresh",
+      "value": "Refresh"
+    },
+    {
+      "name": "menu_add_by_ip",
+      "value": "Add by IP"
+    },
+    {
+      "name": "msg_no_actions",
+      "value": "No actions available"
+    },
+    {
+      "name": "file_notify_toggle",
+      "value": "Receive file notifications"
+    },
+    {
+      "name": "file_autosave_toggle",
+      "value": "Auto-save received files"
+    },
+    {
+      "name": "coming_soon",
+      "value": "Coming soon"
+    },
+    {
+      "name": "settings_drawer_about",
+      "value": "About"
+    },
+    {
+      "name": "settings_drawer_info",
+      "value": "Device Info"
+    },
+    {
+      "name": "drawer_no_discovered",
+      "value": "No devices discovered yet"
+    },
+    {
+      "name": "settings_general",
+      "value": "General"
+    },
+    {
+      "name": "settings_information",
+      "value": "Information"
+    },
+    {
+      "name": "settings_advanced",
+      "value": "Advanced Settings"
+    },
+    {
+      "name": "settings_plugins",
+      "value": "Plugin switches"
+    },
+    {
+      "name": "settings_plugin_default_on",
+      "value": "default"
+    },
+    {
+      "name": "settings_plugin_customized",
+      "value": "customized"
+    },
+    {
+      "name": "files_batch_unit",
+      "value": "files"
+    },
+    {
+      "name": "files_batch_of_total",
+      "value": "of total bytes"
+    },
+    {
+      "name": "files_batch_incomplete",
+      "value": "incomplete"
+    },
+    {
+      "name": "files_peer_unfetched",
+      "value": "Peer did not fetch the file"
+    },
+    {
+      "name": "files_batches",
+      "value": "Incoming batches"
+    },
+    {
+      "name": "files_pending_user",
+      "value": "Waiting for your action"
+    },
+    {
+      "name": "files_saved_in_app",
+      "value": "Saved in app"
+    },
+    {
+      "name": "files_action_export",
+      "value": "Export"
+    },
+    {
+      "name": "files_album_need_permission",
+      "value": "Grant Photos permission to save into the album; saved in app for now"
+    },
+    {
+      "name": "files_ended",
+      "value": "Finished (no file left)"
+    },
+    {
+      "name": "files_source_gone",
+      "value": "File is no longer available"
+    },
+    {
+      "name": "files_history_count",
+      "value": "%d times"
+    },
+    {
+      "name": "files_history_recent",
+      "value": "latest"
+    },
+    {
+      "name": "files_history_clear_confirm",
+      "value": "Clear all received history? This cannot be undone."
+    },
+    {
+      "name": "files_action_open",
+      "value": "Open"
+    },
+    {
+      "name": "files_open_failed",
+      "value": "Cannot open this file"
+    }
+  ]
+}

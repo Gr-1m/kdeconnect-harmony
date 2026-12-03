@@ -1,5 +1,13 @@
 # KDE Connect（HarmonyOS）— C++ Native 标准化开发指导（v0.1）
 
+> **2026-11-07 分支说明（`dev/native-rust`）**：本分支 native 层已全 Rust 化，
+> C++/BearSSL 代码与旧 host 测试已删除；构建/测试/行为对照见
+> `devdocs/FULL_RUST.md`。本文件仅作为**历史行为参考**，其中的路径/命令已失效；
+> `Index.d.ts` 契约与协议常量仍然有效。
+>
+> **2026-11-08 更新**：该分支已随 **0.8.4 合入 main**（cutover `813d4ba`）；
+> C++ 基线冻结在 `backup/main-cpp`（`427612b`）。本文件对 main 亦仅历史参考。
+
 > 2026-09-12，zcode（本机 native agent，兼部分总指挥职责）起草。
 > 适用于新仓库 `kdeconnect-harmony`（gitcode 中心仓库 clone，分支 `dev/zcodeinit`）的重建工作。
 > 读者：C++ native agent（当前 zcode）、CodeArts（评审/单测/CI）；DevEco Code 只需关注 §5 契约与 WP 表中的契约触碰点。
@@ -252,3 +260,91 @@ protocolVersion=8；UDP 1716；TCP 1716–1764 顺序探测；payload 端口 ≥
 - 参考实现三目录（meta/kde/android）只读。
 - 跨层改动（涉及 d.ts 或跨端常量）先走 §5.4 流程；跨机同步一律走 gitcode，不依赖共享目录。
 - 本文档由 native agent 维护；结构、命令、分工变化时同改动更新本文并通知各 agent。
+
+## 9. Windows 交叉编译前置（Win10 实测，2026-11-08 首测 / **2026-11-09 打通**）
+
+> **状态（2026-11-09）**：Win10 上 `hvigorw --no-daemon assembleHap` 已 **BUILD SUCCESSFUL**（HAP 23:19）、
+> `hdc install` 装真机 `63Q0226131002161` 成功、`aa start` 起服务且 hilog
+> `net stack started (full Rust): deviceId=db67beed… trusted=2`。本轮四层失败链与通用经验见
+> `devdocs/EXP_LESSONS_20261109_windows_cross_build.md`；CMake 侧实现见 `79bfe87`。
+>
+> 全 Rust 栈（`ring` 等含 C 代码的 crate）在 Windows 上构建时，`cc-rs` **必须**拿到目标三元的
+> C 编译器/归档器；否则在 `BuildNativeWithNinja` 阶段报
+> `error occurred in cc-rs: failed to find tool "cc": program not found`。
+> **注意：本工程由 CMake 显式注入 `CC_/AR_/CARGO_TARGET_*`（见 §9.3），因此下表的 6 个环境变量
+> 经 hvigor 构建时会被覆盖 —— 真正生效的开关是 `OHOS_LLVM_LINK`（§9.2）。**
+
+### 9.1 环境变量（不经 CMake 直接跑 cargo 时使用；经 hvigor 构建见 §9.2/§9.3）
+| 变量 | 值 |
+|---|---|
+| `CC_x86_64_unknown_linux_ohos` | `<LLVM_BIN>\clang.exe` |
+| `AR_x86_64_unknown_linux_ohos` | `<LLVM_BIN>\llvm-ar.exe` |
+| `CC_aarch64_unknown_linux_ohos` | `<LLVM_BIN>\clang.exe` |
+| `AR_aarch64_unknown_linux_ohos` | `<LLVM_BIN>\llvm-ar.exe` |
+| `CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_LINKER` | `<LLVM_BIN>\clang.exe` |
+| `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER` | `<LLVM_BIN>\clang.exe` |
+
+`<LLVM_BIN>` = `<DevEco SDK>\default\openharmony\native\llvm\bin`（默认
+`C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\native\llvm\bin`）。
+
+### 9.2 ⚠️ 路径**含空格**会把 `cc-rs` 打挂（实测，必读）
+`cc-rs` 对 `CC`/`AR` 的值**按空格切分**（视为"命令 + 参数"）⇒ 直接填 SDK 默认路径会报：
+```
+error occurred in cc-rs: failed to find tool "C:/Program": 系统找不到指定的文件。 (os error 2)
+```
+**对策**：用**无空格路径**指向同一目录 —— 建目录联接（junction，普通用户即可，无需管理员）。
+⚠️ **指向 `native`（不是 `native\llvm`）**：`cc-rs`/`cargo` 会按空格切分 `CC`/`AR`/`RUSTFLAGS` 的**整个取值**，
+而其中同时含 `…/llvm/bin/clang.exe` 与 `--sysroot=…/sysroot` ⇒ **两个路径都**必须无空格：
+```powershell
+cmd /c mklink /J C:\Users\<user>\ohos-llvm "C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\native"
+setx OHOS_LLVM_LINK C:\Users\<user>\ohos-llvm        # 指向 native（内含 llvm/ 与 sysroot/）
+```
+> junction 目录名随意（沿用 `ohos-llvm` 即可）；因为它指向 `native`，`llvm/bin/clang.exe` 与
+> `sysroot/` 同时在无空格路径下，`clang` 仍能按相对结构找到 `llvm/lib/clang/...`。
+> junction 若仍指向 `native\llvm`，则 `<link>/llvm/bin/clang.exe` 不存在 ⇒ 会被判定「未配置」并落到
+> SDK 原路径（随后 FATAL，见下）。
+
+**关键：CC/AR/链接器由 `CMakeLists.txt` 显式设置，外部环境变量会被覆盖**（MSG164/165 实测：6 个
+`$env:`/`setx` 全设也不生效）⇒ 真正的开关是 **`OHOS_LLVM_LINK`**：
+
+```cmake
+set(RUST_NDK_ROOT "${OHOS_NDK_DIR}")                  # 无空格根：llvm + sysroot 都从它派生
+if(DEFINED ENV{OHOS_LLVM_LINK}
+   AND (EXISTS "$ENV{OHOS_LLVM_LINK}/llvm/bin/clang" OR EXISTS "$ENV{OHOS_LLVM_LINK}/llvm/bin/clang.exe"))
+    set(RUST_NDK_ROOT "$ENV{OHOS_LLVM_LINK}")          # 例：C:\Users\<user>\ohos-llvm（junction → native）
+endif()
+set(RUST_LLVM_DIR "${RUST_NDK_ROOT}/llvm")
+set(RUST_SYSROOT  "${RUST_NDK_ROOT}/sysroot")
+```
+
+- ⚠️ **不要用 `if(WIN32)` 判宿主**：本工程交叉编译到 OHOS（`CMakeCache` 里 `CMAKE_SYSTEM_NAME=OHOS`），
+  此时 `WIN32` **恒假** ⇒ 分支永不生效（v1 补丁就是这样静默失效的，Win10 远程实测）。
+  现改为**按「磁盘上是否真有 `clang.exe`」判定**，宿主无关；等价可用 `CMAKE_HOST_WIN32`。
+- `OHOS_LLVM_LINK` **必须用户级持久化**（`setx …`）且 **构建前 `--stop-daemon`**（daemon 不继承新变量）；
+- 未设 → 回退 SDK 原路径；Windows 宿主上若路径**仍含空格** → **FATAL 并给出 mklink/setx 命令**
+  （避免 20 分钟后才在 ring 的 cc-rs 里看到 `failed to find tool "C:/Program"`）；
+- Windows 上取 `clang.exe`/`llvm-ar.exe`，且**链接器不用 sh wrapper**（Windows 无 `/bin/sh`）：
+  直接用 `clang.exe` + `CARGO_TARGET_<triple>_RUSTFLAGS=-C link-arg=--target=… -C link-arg=--sysroot=…`
+  （与 `rust/wrappers/*-clang` 的三个参数等价；`-D__MUSL__` 只在预处理期有意义）；
+- Linux/mac：仍取 `clang`/`llvm-ar` 与仓库内 sh wrapper（**零改动**，`build.ninja` 里 `LINKER=` 不变）。
+
+### 9.3 环境变量必须"进到构建进程里"
+- **`hvigorw --stop-daemon` 必须**：hvigor daemon **不继承**新设置的环境变量（改完不重启 daemon 等于没改）。
+- **`setx` 只对新进程生效**：在同一个 shell 里先 `$env:CC_… = …`（显式赋值）再构建最稳，
+  免得构建进程继承到旧环境。
+- **但注意**：本工程 `CMakeLists.txt` 的 `add_custom_command` 会**显式设置**
+  `CC_<triple>`/`AR_<triple>`/`CARGO_TARGET_<TRIPLE>_LINKER` ⇒ 上述外部变量在**经 hvigor 构建时被覆盖**；
+  影响 Windows 成败的开关是 `OHOS_LLVM_LINK`（见 §9.2）。9.1 的变量保留给**不经 CMake 直接跑 cargo** 的场景。
+- **清 `entry/.cxx` 缓存无效**（实测）：该问题不在 CMake 缓存，而在 cargo 子进程的环境。
+
+### 9.4 其他 Windows 差异
+- `CMakeLists.txt` 里判 `clang` 存在时需 **`clang` / `clang.exe` 双判**（Windows 文件带 `.exe`）——
+  已入库 `2b49851`。
+- Rust 侧工具选择：**按 `clang.exe` 是否存在判定**（不要用 `WIN32`，见 §9.2），`.exe` 分支取
+  `clang.exe`/`llvm-ar.exe`、链接器=clang.exe+RUSTFLAGS；POSIX 分支保持 sh wrapper。
+  历史：`2b49851`（判据 `.exe` 双判）→ `57cbfbf`（`WIN32` 分支，**静默失效**）→ 本 v2 修正。
+- 直接用 `hvigorw.js` 时需自设 `DEVECO_SDK_HOME=<DevEco SDK>`（`devecocli build` 会代为设置）。
+- 签名：真机走 `build-profile.json5` 的 `signingConfig`（如 `matepadmini`）由 hvigor 本地重签，
+  **不消耗华为云配额**；`tools/sign-debug.ps1`（OpenHarmony 材料）**仅适用模拟器**，
+  真机会报 `9568257 fail to verify pkcs7`。
+

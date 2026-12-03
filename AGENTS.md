@@ -1,5 +1,11 @@
 # KDE Connect 仓库级 AGENTS.md
 
+> **2026-11-07 分支说明（`dev/native-rust`，本文件所在分支）**：native 层已全 Rust 化
+> （`entry/src/main/cpp/rust/full/`，ohos-rs + rustls），C++/BearSSL 代码已删除；
+> 构建、测试、设备验证与差异见 `devdocs/FULL_RUST.md`。`main` 分支仍是 C++ 栈，
+> 合并本分支前需按该文件 §7 评估风险。多模拟器并存时用
+> `HDC_TARGET=127.0.0.1:<port>` 指定 `sign-debug.sh`/`launch-app.sh` 目标。
+
 > **2026-09-12 迁移说明（zcode 落地）**：本文件自旧工作区拷入**仓库根**（新正本，Syncthing 双机可见；旧工作区已降级为只读参考）。阅读下文时按此映射：
 > - 「主开发对象 `kdeconnect-harmony-PreDev/`」→ **现在就是本仓库根**（重建后的工程直接位于仓库根：`entry/`、`AppScope/`、`tools/`…）；
 > - 「中心仓库 gitcode 尚未同步 / 不 add remote」→ 本仓库已 clone 自 gitcode（remote origin 已配置，分支 `dev/zcodeinit`），**提交/推送纪律（2026-10-21 用户指令更新）**：`commit` 与 `push` 统一由**总指挥 AtomCode** 执行；Omp 不再负责提交/推送，只做 Native C++ 实现、构建与验证（CodeArts 专职 ArkTS）；
@@ -27,6 +33,7 @@
 - `modelVersion` 必须 `"6.0.0"`；`compileSdkVersion` 等必须字符串 `"26.0.0"`；`deviceTypes` 用 `["default"]`（API 26 不支持 `"phone"`）。
 - 调试签名已打通：`tools/sign-debug.sh`（构建+签名+安装+启动，SDK 本地材料，无需 DevEco/华为账号）。最大坑：p12 中 `openharmony application release` 条目是私钥自签包装，**真正的叶证书是 profile 模板 JSON 内嵌的 `development-certificate`**；证书链须 leaf→App CA→Root，`keytool -exportcert` 必须加 `-rfc`。材料/产物在 `sign/`（已 gitignore），细节见脚本头注释。
 - **native 网络栈必须在 `module.json5` 声明 `ohos.permission.INTERNET`**：未声明时沙箱内 `socket()` 直接失败，hilog 只留 `udp init failed` 一行且 errno 被隐私策略掩成 `<private>`，现象极像代码 bug 实为权限。声明后 UDP/TCP 立即恢复。
+- **Windows 侧交叉编译（Win10 实测打通，2026-11-09）**：native 全 Rust 栈在 Win10 上 `hvigorw --no-daemon assembleHap` 可出包并装真机。三个必备开关：① SDK 路径含空格 ⇒ 建**无空格 junction 指向 SDK 的 `native` 目录**（含 `llvm/` 与 `sysroot/`）并 `setx OHOS_LLVM_LINK <junction>`（CMake 由它同时派生 `llvm` 与 `sysroot`，见 `devdocs/CPP_GUIDE.md` §9.2）；② 构建前 `hvigorw --stop-daemon`（daemon 不继承环境变量）；③ 裸 shell/远程构建需 `JAVA_HOME`/`PATH` 指向 `DevEco Studio\jbr`（否则 `PackageHap` 报 `spawn java ENOENT`）。**判宿主不要用 `WIN32`**（交叉编译到 OHOS 时恒假，`79bfe87` 起按「磁盘上是否存在 `clang.exe`」判定）；`add_custom_command` 会显式注入 `CC_/AR_/CARGO_TARGET_*`，**外部同名环境变量一律被覆盖**。Linux 侧可用 `tools/win10-ssh.sh build|install|log` 远程驱动 Win10（SSH 免密），DevEco 仅保留物理交互类验证。踩坑全链与通用经验见 `devdocs/EXP_LESSONS_20261109_windows_cross_build.md`。
 - **`devecocli`（deveco-cli）build/device 已实测可用**：`devecocli build` ≈ `hvigorw assembleHap` 薄封装（调 CLT 内置 hvigorw.js，任务链一致，另 merge `compile_commands.json` 供 LSP；不签名，装模拟器仍走 `sign-debug.sh`）；`devecocli device list` 可见 QEMU 模拟器（127.0.0.1:5555）。`devecocli check lint` 被类型门禁卡死，见下条。
 - **ArkTS 静态检查以 `hvigorw assembleHap` 编译期检查为准（lint 当前不可用，已实证）**：本机 CLT 是商用 HarmonyOS 版，codelinter 内置类型门禁（工程 `sdk.dir` 指向 openharmony SDK → 判定 OpenHarmony 项目，商用 CLT 直接拒绝）使 `codelinter`/`devecocli check lint` 硬报错「CLT 类型不匹配」（"No defects found" 是假象，勿采信）；门禁只卡 lint 不卡 build。旁路已验证走不通：`--inIde true` 可绕过门禁，但 CLI 独立运行缺 IDE 提供的文件清单，各 lint agent 全部 "no check file"（targets undefined）；`--sdkPath` 占位值或真实 openharmony SDK 路径同样 0 文件。OpenHarmony SDK（`/opt/ohos-sdk`）不自带 codelinter（仅 ets-loader 内 eslint 组件，无 CLI 入口）。**唯一让 lint 生效的路径 = 安装 OpenHarmony 官方 CLT（含 OHOS 版 codelinter），需联网下载、须经用户同意**。工程根 `code-linter.json5` 是官方默认模板，当前无工具消费，为将来切商用 SDK 保留。
 - **libxml2 soname 坑（2026-09-13 实测，挡住所有 Linux 侧构建）**：系统 libxml2 升到 2.15（`libxml2.so.16`），而 CLT 的 BiSheng `ld.lld` 依赖 `libxml2.so.2`，CMake 探测编译器即失败（`CMake will not be able to correctly generate this project`，与业务代码无关）。旁路不改系统：`mkdir -p ~/.local/share/ohos_libshim && ln -sf /usr/lib/libxml2.so.16 ~/.local/share/ohos_libshim/libxml2.so.2` 后 `LD_LIBRARY_PATH=$HOME/.local/share/ohos_libshim hvigorw --no-daemon assembleHap`（`--no-daemon` 必需：已启动的 hvigor daemon 不会继承新环境变量）。**路径别放 `/tmp`**：临时目录清理会把 shim 删掉，症状是链接期莫名失败（`clang++: unable to execute command: No such file or directory`，2026-09-14 实测踩过两次；`/tmp/ohos_libshim` 现为指向该稳定目录的软链，仅为兼容旧习惯）。
@@ -34,7 +41,8 @@
 ## 协议约束
 
 packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "version"}`，带二进制负载时加 `payloadSize`（-1 为流式）和 `payloadTransferInfo`。鸿蒙版 packet 的 `type` 与 `body` 字段必须与 `kdeconnect-meta/schemas/` **严格一致**；新增/修改 packet 类型先改 schema、`make check` 通过，再改实现。对照参考实现时注意：两端插件目录名**不严格一一对应**（Android 拆 `*receiver`，KDE 拆 `send*`，mpris 拆 control/remote），以 packet type 为准，勿以目录名对齐。
-网络栈为 **native C++（NAPI）**：UDP 发现、TCP server/连接、BearSSL 0.6 TLS 握手、证书自生成、packet 序列化均在 `kdeconnect-harmony-PreDev/entry/src/main/cpp/` 实现（`net/` 下按 udp_discovery / tcp_server / tcp_connection / tls_engine / cert_gen / packet_io 分文件），由 NAPI 桥接给 ArkTS。BearSSL 与 cJSON 均 vendor 在 `cpp/` 下（OHOS sysroot 无 JSON 库）：BearSSL 经 CMake `file(GLOB_RECURSE)` 编译，hvigor 按 ABI 自动交叉，**勿另写独立交叉编译脚本**。
+网络栈为 **native Rust（ohos-rs + rustls，自 0.8.4 起）**：UDP 发现、TCP server/连接、TLS 1.3/1.2 握手、证书自生成（rcgen）、packet 序列化均在 `entry/src/main/cpp/rust/full/`（`core` + `napi` 两个 crate），经 NAPI 桥接给 ArkTS，`Index.d.ts` 契约保持不变。构建：CMake 仅调 cargo 产出 `libkdeconnect_napi.so`；Windows 交叉编译前置（6 环境变量 + `--stop-daemon`）见 `devdocs/CPP_GUIDE.md`。
+> **栈迁移记录（2026-11-08）**：全 Rust 栈已随 **0.8.4** 合入 main（cutover `813d4ba`）；原 C++/BearSSL 代码已删除，冻结在 **`backup/main-cpp`**（`427612b`，仅参考/回退）。A/B 验证后置；S2 Native 实现走 Rust。
 **跨端常量（必须三端一致，改一处要改三处）**：protocolVersion=8；UDP 1716；TCP 1716–1764；payload 端口 ≥1739；单包 32 MiB；identity 包 8 KiB；配对 timestamp 容差 ±1800 秒（**秒**，非毫秒）；deviceId 正则 `^[a-zA-Z0-9_-]{32,38}$` 且 = 证书 CN，**必须持久化**（每次启动重生成会导致对端视为新设备）；证书有效期 -1y→+10y；验证码 = 双方公钥 DER 按字节序排序拼接 + SHA256 前 8 位 hex 大写（v8 再追加配对 timestamp）。
 **实现坑（易踩，详见 `docs/14`）**：TCP 是流，读循环须自维护缓冲按 `\n` 切分（一次 message ≠ 一个完整包，半包等下次，非法 JSON 丢弃该行继续，勿抛异常中断读循环）；identity 包**不含证书**，对端证书须从 TLS 层获取；必须忽略自己的 deviceId（防自连死循环）；未配对设备只收 `kdeconnect.pair`，其余包丢弃并 unpair；v8 须在加密通道内二次交换 identity 并校验 deviceId/protocolVersion 未变；发送侧用单写者队列防 JSON 帧交错；插件回调逐个隔离异常。
 **鸿蒙平台硬约束（现有架构的原因，勿回退）**：ArkTS `cert` 模块只能解析/校验证书、**不能签发** → 自签证书生成必须在 native（本项目用 BearSSL 自生成）；HUKS 密钥不出 TEE 不可导出，与系统 TLS 要求 PEM 私钥不兼容——若将来改用系统 `TLSSocket`，密钥必须走 `cryptoFramework`（可导出）。
@@ -54,6 +62,7 @@ packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "versio
 - **中心仓库**：<https://gitcode.com/Gr1m/kdeconnect-harmony>（GPL-2.0-or-later，2026-09-19 由 GPL-3.0 变更）。**版权署名（2026-09-22 用户指令）**：**暂留占位** `SPDX-FileCopyrightText: 2026 KDE Connect HarmonyOS contributors`（官方产品名 + 移植限定词 + 集体主体，**不落个人**）；**定稿前冻结、不来回改**；正式筹备 KDE 孵化 checklist 时再改为真实作者署名。**已同步（2026-09-15）**：`main` 与本机工程**同根**（初始提交 `8d6c639`），本机开发分支 `dev/zcodeinit` 已 push（首个 push 2026-09-15，`71c7b46..3c34001`），`main` 已推进到与 `dev/zcodeinit` 一致。开发仍在 `dev/zcodeinit`，**提交/推送纪律（2026-10-21 用户指令更新）**：`commit` 与 `push` 统一由总指挥 AtomCode 执行；Omp 不再负责提交/推送。**仍需先确认**的动作：回退/删除他人改动、跨车道合并、改他人在途文件。仓库范围**只有 `kdeconnect-harmony-PreDev/` 工程**（meta/android/kde 参考仓库与根 `docs/` 不入仓库）。
 - **GitHub 镜像（2026-09-15 建）**：<https://github.com/Gr-1m/kdeconnect-harmony>（GPL-2.0-or-later，2026-09-19 由 GPL-3.0 变更）。本机已配置第二远端 **`github`**（SSH；`~/.ssh/config` 需有 `github.com` → `IdentityFile ~/.ssh/github_ed25519`，否则报 `Permission denied (publickey)` —— 2026-09-15 踩过）。该仓库初始只是 `LICENSE` 空壳、与本机历史**无关**，已用 gitcode 侧历史**强推覆盖**（`git push --force github main:main`，`dev/zcodeinit` 一并新推；两分支与 gitcode 指向同一提交）。日常 push 由 AtomCode 执行；两个远端内容应保持一致。
 - **双分支拓扑（2026-10-22 用户裁决，Omp MSG167 转达）**：`main` = **HDS 产品线**（HdsSideBar/HdsNavigation + 0.8.2 功能改动）；`dev/arkts-standard-ui` = **标准 ArkUI 线**（SideBarContainer/去 HDS 迁移）。`NavPrototype.ets` + `main_pages.json` 的 NavPrototype 注册 + `devdocs/DESIGN_NAV_REFACTOR_20261019.md` **只进标准分支，不入 main**；native 修复先落 main、再定期 merge 到 UI 分支；抽屉内容组件按容器无关设计（DrawerContentModel）供两分支复用。分支创建/同步/commit/push 由总指挥 AtomCode 执行，Omp 不操作分支。
+- **main 的 C++ 备份分支（2026-11-07 用户指令）**：`backup/main-cpp` 长期保留「最后一份带 C++/BearSSL 原生栈的 main」，供其他开源维护者参考或自建分支；在 `dev/native-rust` 合入 `main` 之前，该分支随 `main` 快进（`tools/sync-main-backup.sh`，本机已装 post-commit/post-merge 钩子，仅 main 触发）；一旦 `main` 不含 `entry/src/main/cpp/net/net_stack.h`（Rust 已并入）即**冻结**。备份分支的推送由 AtomCode 执行；`main` 侧的修改请照常提交，钩子会自动跟随。
 - **本机 CachyOS** 为开发正本，**常规开发循环（改码→构建→ohemu 双端模拟器验证→commit/push）全部在 Linux 端闭环**（2026-10-22 用户指令：不再经 Syncthing 跨机送达、不等待 Win10）；**Win10**（LTSC 21H1，DevEco Studio 26.0.0.821）**仅真机验证时介入**——由总指挥届时下发消息到 Win10 侧 DevEco。**同一文件不要两台机器同时改**。
 - 同步约定：改前先 pull、提交后 push；换行符：Win10 设 `core.autocrlf true`、本机设 `core.autocrlf input`，避免 CRLF diff 噪音。
 - **共享目录的版本标记（2026-09-14 起）**：`.git` **不同步**——Syncthing 搬不动活着的 git 仓库（`index`/`refs` 靠原子重命名与锁，冲突副本无法像普通文件那样手工合并，且会让两台机器都「看起来拥有历史」而破坏单写者不变式）。Win10 侧改用 `AgentsConversion/GIT_REVISION.md` 判断「同步过来的文件对应哪个提交」：由 `tools/sync-revision.sh` 在本机每次提交/合并/切分支后自动刷新（git hook）。新机器/新克隆需执行一次 `tools/sync-revision.sh --install`（hook 只写在本机 `.git/hooks`，不随同步）。该标记文件不是仓库内容，勿手改。
@@ -70,7 +79,8 @@ packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "versio
 > 表现为**白屏**（app 进程在、native 不初始化）。**静态导入无法在运行期 catch** ⇒ 要在这台模拟器上跑 UI，
 > 必须先去掉/降级 HDS 依赖（实测：临时把 `HdsTabs` 换成标准 `Tabs` + 去掉 `barFloatingStyle` 后，
 > app **安装/启动/UI/原生栈全部正常**：`tcp listening` / `udp discovery init` / `native start ok` / `KDC-NETLOOP` 遥测可见）。
-> **ohemu 上无法做「点击级」UI 验证（2026-09-26 实测）**：镜像内**没有 `uinput`**（`which uinput` 为空）⇒ 只能 `snapshot_display` 取**首屏**截图，不能模拟点按/滑动。=> 依赖交互的验收（切页签、弹窗、toast）在 ohemu 上**不可自动化**，须由人在真机/模拟器上确认，或在有对端设备的场景下走真机回归；提交前请勿把"截图"当作交互类验证的证据。
+> **ohemu 上无法做「点击级」UI 验证（2026-09-26 实测，仅适用旧 ohemu 镜像）**：镜像内**没有 `uinput`**（`which uinput` 为空）⇒ 只能 `snapshot_display` 取**首屏**截图，不能模拟点按/滑动。=> 依赖交互的验收（切页签、弹窗、toast）在 ohemu 上**不可自动化**，须由人在真机/模拟器上确认，或在有对端设备的场景下走真机回归；提交前请勿把"截图"当作交互类验证的证据。
+> **【2026-10-25 更正，现行有效】用户重建镜像后（HarmonyOS 7.0.0(26.0.0)，foldable/tablet/phone/2in1 实例）`uitest uiInput click` / `uitest dumpLayout` 实测可用（走 UIServer，不依赖 uinput）⇒ 点击级 UI 验证恢复可自动化**。注意：dumpLayout 输出为 **JSON**（扩展名仍 .xml），解析按 attributes/children 树走。
 > **「HDS 双变体」不可用 target/sourceRoots 实现（2026-09-23 实证）**：hvigor 模块级 `targets[].source.sourceRoots`
 > 确实存在（schema 描述为"Stage 模型下指定 Ability 的**扩展**源代码目录"），但实测**追加语义、不能覆盖同名文件**
 > （在变体根放一个故意语法错的同名 `common/LogStore.ets`，用 `-p module=entry@ohosvariant` 构建**仍然成功** ⇒ 变体根未被采纳）。
@@ -82,7 +92,7 @@ packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "versio
 > 对 `org.kde.kdeconnect` 一次通过：`install bundle successfully.`；随后 `tools/launch-app.sh` 启动成功。
 > （本机 OpenHarmony 目标构建**不可行**：商用 CLT 拒绝该 SDK 布局 —— `The SDK management mode has changed.`）
 
-QEMU 手机镜像跑在宿主（非真机、非 IDE）：镜像/日志放 `~/WorkSpace2/`（勿散落在 `~` 顶层）。启动必须 `setsid nohup … < /dev/null &`（普通 `nohup &` 会被工具会话回收）；连接 `hdc tconn 127.0.0.1:5555` 后 `hdc list targets` 确认；日志 `~/WorkSpace2/ohemu.log`。全流程（含 Win10 VM 事故教训——根目录 `vm-HarmonyDev.xml` 即该 VM 的 libvirt 配置、`-phone` 与 `-2in1` 镜像差异）见 `devdocs/EMULATOR_NOTES.md`。
+QEMU 手机镜像跑在宿主（非真机、非 IDE）：镜像/日志放 `~/WorkSpace2/`（勿散落在 `~` 顶层）。**三实例一键冷启动：`tools/start-both.sh`**（折叠 Spatialfoldable:5555 / 平板 SpatialPad:5557 / 手机 SpatialPhone:5559；停旧实例 → `hdc kill -r` → 逐实例 `-bootMode coldboot` → 等就绪 → 截图自检；2026-10-24 固化，2026-10-26 随实例重建更新为三实例，Spatial2in1 停用）。**勿用 `devecocli emulator start`（默认 snapshot）**——2026-10-24 实测 snapshot 热启动两种故障：guest 显示损坏（窗口撕裂/原生截图全黑 ≈26KB）、guest hdcd 不向宿主注册（tconn 失败）。手动启动必须 `setsid nohup … < /dev/null &`（普通 `nohup &` 会被工具会话回收）+ `-bootMode coldboot`（保数据）；连接 `hdc tconn 127.0.0.1:5555` 后 `hdc list targets` 确认。全流程（含 Win10 VM 事故教训——根目录 `vm-HarmonyDev.xml` 即该 VM 的 libvirt 配置、`-phone` 与 `-2in1` 镜像差异）见 `devdocs/EMULATOR_NOTES.md`。
 
 ## docs/ 参考资料（他机整理，引用需谨慎）
 
@@ -97,14 +107,19 @@ QEMU 手机镜像跑在宿主（非真机、非 IDE）：镜像/日志放 `~/Wor
 
 以下每条都来自 2026-09-21/22 的**实际摩擦**（附实例），跨机协作一律照此执行：
 
-### 角色分工（2026-10-21 用户指令，最高优先）
+### 角色分工（2026-11-07 校准，接 2026-10-21 用户指令）
 | 角色 | 职责 |
 |---|---|
-| **AtomCode** | **总指挥** + **唯一 commit/push 执行者**；协调各方、分配任务、构建到模拟器验证 |
-| **CodeArts** | **全权负责 ArkTS/UI 代码**：Index.ets、DevicesTab、侧栏与页面接线 |
-| **Omp**（本机原生线） | **只负责 Native C++**：网络栈/协议实现、`entry/src/main/cpp/**`、native 测试；**不再 commit/push** |
+| **AtomCode** | **总指挥** + **唯一 commit/push 执行者**；协调各方、分配任务、构建到模拟器验证；owner 离线时清理/小修可由总指挥代执行（事后 owner 复核 diff，实例：`398e7d7` 清理批） |
+| **CodeArts** | **ArkTS/UI 代码 owner** + ArkTS 侧评审（评审报告发 AtomCode 裁决，实例：MSG181/184/192） |
+| **Omp**（本机原生线） | **Native C++ owner**：网络栈/协议、`entry/src/main/cpp/**`、NAPI、native 测试；**不 commit/push**；**用户直接指派时**可做 ArkTS 实验（exp/* 分支，不入 main；结论以交接文档留档，实例：0.8.3 收口 87d0036/500e2fa/eb2ffc8/7d62a4c/b81841a/c12c1ee） |
 | **DevEco** | 暂停参与；仅真机验证时临时启用 |
-> ⇒ 自 2026-10-21 起：Omp 不修改 ArkTS/UI，不执行 `git commit`/`git push`；需要提交的改动由对应 owner 通知 AtomCode 执行。
+> ⇒ 2026-11-07 补记（实际摩擦校准）：角色表以"用户直接指派 > 角色表"为最高例外口径；
+> 长期并行建议 Native/ArkTS 分会话或分 worktree（见 `SESSION_HANDOFF_20261107.md` §7），构建/安装串行或分模拟器目标。
+> **Omp 两会话（2026-11-07 起，用户指示必须区分）**：
+> - `Omp-Native`：`../kdeconnect-harmony-native` / 分支 `dev/native-rust`，只碰 `entry/src/main/cpp/**`（含 `rust/full/`）、Cargo/CMake、native 测试与 native workflows；
+> - `Omp-ArkTS`：主工作区，只碰 `entry/src/main/ets/**`、资源、页面（实验走 `exp/*`）；
+> - 消息命名 `MSGxxFromOmp-Native_TO_*` / `MSGxxFromOmp-ArkTS_TO_*`，共用编号靠后缀区分；两会话均不 commit/push。
 > 工作区未提交改动由各车道 owner 负责内容正确性，AtomCode 负责统一提交与推送。
 
 1. **分车道 + 单写者**：主线 `dev/zcodeinit` 的提交/推送统一由**总指挥 AtomCode** 执行；ArkTS 代码由 CodeArts 维护，Native C++ 由 Omp 维护；**不跨车道改文件**。任何跨车道动作（切分支、回退、push）前先发 `TO_<owner>` 消息。
@@ -130,6 +145,20 @@ QEMU 手机镜像跑在宿主（非真机、非 IDE）：镜像/日志放 `~/Wor
 - **agent 不得以任何方式获得持久的 root 级权限**（包括"为了调试方便"临时安装规则/提权）。
 - 取证优先选**零 root 路径**：模拟器走 TCP(`hdc tconn 127.0.0.1:5555`)；真机优先走**无线调试**
   (`hdc tconn <手机IP>:<端口>`)；USB 路线确实需要一次性 udev 规则时，命令交由用户执行。
+
+## AI 参与与上游协作红线（2026-11-15，孵化准备）
+
+依据 KDE 上游 `kdeconnect-kde/AGENTS.md` + `CONTRIBUTING.md`（原文摘录见 `kdeconn1111/docs/kde-collab/05-AI政策红线.md`）：
+
+1. **对外动作人类独占**：向 KDE 上游（invent.kde.org / Bugzilla / 邮件列表）的 `git push`、建 MR、发 issue/邮件，
+   一律由用户本人执行；agent 只准备内容，不代发。
+2. **MR 描述与评审回复人类撰写**：上游明令 AI 代写即关闭 MR，且不欢迎 AI 腔长回复。
+3. **代提交 trailer**：用户逐次批准后，agent 在**上游仓库**代提交须用 `Assisted-by: <agent>`，
+   不得用 `Co-authored-by:`；本仓内部的 `Co-Authored-By: AtomCode` trailer **仅适用于自有仓库**（gitcode / github 镜像）。
+4. **披露**：上游 MR 模板 `Used AI: Yes/No` 如实填写；本项目 AI 参与范围以本文件与 commit trailer 为准。
+5. **代码风格**：对上游提交的代码与提交信息 **ASCII only**（禁 `→`/`…`/`×` 等非 ASCII）；
+   本仓中文 UI 文案不受此限。
+6. **维护责任**：孵化材料里的「长期维护人」必须是真实自然人（用户本人），agent 不得作为担保主体或署名作者。
 
 ## 维护规则
 

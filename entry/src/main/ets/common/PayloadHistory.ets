@@ -3,6 +3,7 @@
 import { preferences } from '@kit.ArkData';
 import { Context } from '@kit.AbilityKit';
 import { PayloadTransfer, PayloadState } from '../model/PayloadModels';
+import { sanitizeFileName } from '../model/PayloadLogic';
 
 // 已接收文件历史（跨重启保留）
 // - 只记录「已结束」的接收记录（finished/failed/cancelled），进行中的不入库；
@@ -23,6 +24,11 @@ interface HistoryEntry {
   bytesDone: number;
   filePath: string;
   settled: boolean;
+  // MSG236 ②：一次性迁移结果要落盘（重启后保持一致）
+  expired?: boolean;
+  // 2026-11-17 修复（P1-9 发现）：`sandboxOnly` 此前**未持久化** ⇒ 重启后「已保存到应用内」退化为「已保存」、
+  // 详情弹窗也无法区分「相册」与「应用内目录」（文件其实只在沙箱）。与 settled/expired 同级落盘。
+  sandboxOnly?: boolean;
   timeMs?: number;
 }
 
@@ -39,7 +45,7 @@ export class PayloadHistory {
       const entries: HistoryEntry[] = JSON.parse(raw) as HistoryEntry[];
       const out: PayloadTransfer[] = [];
       for (const e of entries) {
-        out.push({
+        out.push(PayloadTransfer.of({
           transferId: e.transferId,
           deviceId: e.deviceId,
           direction: e.direction === 'send' ? 'send' : 'receive',
@@ -49,8 +55,10 @@ export class PayloadHistory {
           bytesDone: e.bytesDone,
           filePath: e.filePath,
           settled: e.settled,
+          expired: e.expired === true,
+          sandboxOnly: e.sandboxOnly === true,
           timeMs: e.timeMs ?? 0
-        });
+        }));
       }
       return out;
     } catch (err) {
@@ -91,6 +99,8 @@ export class PayloadHistory {
             bytesDone: p.bytesDone,
             filePath: p.filePath,
             settled: p.settled,
+            expired: p.expired === true,
+            sandboxOnly: p.sandboxOnly === true,
             timeMs: p.timeMs ?? 0
           });
           if (entries.length >= MAX_ENTRIES) {
@@ -112,20 +122,8 @@ export class PayloadHistory {
   // 空名兜底 `transfer_<id>`；长度上限 128。
   // 说明：控制字符不过滤会带来两类问题 —— ①文件名显示错乱/终端转义注入；②部分文件系统直接拒绝写入。
   static safeFileName(raw: string, transferId: number): string {
-    let name: string = raw;
-    name = name.replace(new RegExp('/', 'g'), '_');
-    name = name.replace(new RegExp('\\\\', 'g'), '_');
-    name = name.replace(new RegExp('[\\u0000-\\u001F\\u007F]', 'g'), '_');
-    while (name.startsWith('.')) {
-      name = name.substring(1);
-    }
-    if (name.length === 0) {
-      name = `transfer_${transferId}`;
-    }
-    if (name.length > 128) {
-      name = name.substring(0, 128);
-    }
-    return name;
+    // P0-A2：实现下沉到 model/PayloadLogic（纯函数、宿主可回归）；本方法保留为兼容入口
+    return sanitizeFileName(raw, transferId);
   }
 
   static async clear(ctx: Context): Promise<void> {
