@@ -217,9 +217,11 @@ export class KcBridge {
     KcBridge.triggerBroadcast();
   }
 
-  /** 网络快照入口：native 发现层自行枚举接口（`discovery.rs broadcast_addresses`）⇒ stub E105 */
-  static networkChanged(_networkJson: string): void {
-    KcBridge.notImplemented('networkChanged: 发现层自行枚举接口（见 CCR-3 §2.4）');
+  /** 网络变化提示（契约 `networkChanged`）：native 立即重广播（广播地址每次发送时重新枚举接口）。 */
+  static networkChanged(networkJson: string): void {
+    probeNative('networkChanged', (): void => {
+      native.networkChanged(networkJson);
+    });
   }
 
   /** 发文件（契约名 ↔ `sendPayload`；filename 并入 body，tid 由 TransferStarted 事件回填） */
@@ -255,17 +257,14 @@ export class KcBridge {
     KcBridge.notImplemented('setSftpRoots: SFTP 未实装（Q3 裁决不广告该能力）');
   }
 
-  /** offer 模式自动接受超时：未实装（当前 spool-only）⇒ stub E105 */
-  static setAutoAcceptSec(_sec: number): void {
-    KcBridge.notImplemented('setAutoAcceptSec: offer 模式未实装（CCR-1a）');
+  /** offer 模式自动接受超时（秒，1..=3600）；false = 未启动/非法参数 */
+  static setAutoAcceptSec(sec: number): boolean {
+    return probeNative('setAutoAcceptSec', (): boolean => native.setAutoAcceptSec(sec));
   }
 
-  /** 接收模式：`spool` 为当前默认（no-op 成功）；`offer` 未实装 ⇒ E105（CCR-1a） */
-  static setAcceptMode(mode: string): void {
-    if (mode === 'spool') {
-      return;
-    }
-    KcBridge.notImplemented(`setAcceptMode('${mode}'): 当前只支持 spool（CCR-1a）`);
+  /** 接收模式：`spool`（默认）| `offer`（先派 TransferOffer(11) 待决）；false = 未启动/未知模式 */
+  static setAcceptMode(mode: string): boolean {
+    return probeNative('setAcceptMode', (): boolean => native.setAcceptMode(mode));
   }
 
   /**

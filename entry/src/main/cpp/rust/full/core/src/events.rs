@@ -41,8 +41,9 @@ pub fn kind_of(event: &NetEvent) -> Option<i32> {
         EventType::Disconnected => Some(16),    // Disconnected（CCR-3a）
         EventType::Error => Some(17),           // Error（CCR-3a）
         EventType::PayloadTransfer => match event.payload_state.as_str() {
-            "started" => Some(10),                           // TransferStarted
-            "progress" => Some(12),                          // TransferProgress
+            "offer" => Some(11),    // TransferOffer（offer 模式待决）
+            "started" => Some(10),  // TransferStarted
+            "progress" => Some(12), // TransferProgress
             "finished" | "failed" | "cancelled" => Some(13), // TransferDone（状态在 JSON 里）
             _ => None,
         },
@@ -186,6 +187,7 @@ mod tests {
     #[test]
     fn payload_states_fold_into_transfer_kinds() {
         for (state, kind) in [
+            ("offer", 11),
             ("started", 10),
             ("progress", 12),
             ("finished", 13),

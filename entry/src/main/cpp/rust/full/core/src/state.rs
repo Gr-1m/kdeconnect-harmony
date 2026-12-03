@@ -10,14 +10,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::connection::{ConnHandle, ConnState};
 use crate::events;
 use crate::limits::PAYLOAD_SPOOL_DIR_DEFAULT;
-use crate::payload::{self, PayloadJob};
+use crate::payload::{self, Offer, PayloadJob};
 use crate::tls::TlsContext;
 use crate::types::{
     ConnectionState, EventType, NetConfig, NetEvent, TlsRole, DISCOVERY_DEDUP_EVENT_MS,
@@ -89,6 +89,12 @@ pub struct Shared {
     /// host → 验证过的对端 TCP 端口（UDP identity / 出向建链成功才写）。
     pub port_cache: Mutex<HashMap<String, u16>>,
     pub jobs: Mutex<HashMap<u64, Arc<PayloadJob>>>,
+    /// 接收模式（`setAcceptMode`）：spool（默认）或 offer（先派 kind 11 待决）。
+    pub accept_mode: AtomicU8,
+    /// offer 模式自动接受超时（秒，`setAutoAcceptSec`）。
+    pub auto_accept_sec: AtomicU64,
+    /// 待决的收取要约（offer 模式）。
+    pub offers: Mutex<HashMap<u64, Offer>>,
     /// 本机对外显示名（`setDeviceName` 可变；identity 帧/UDP 广播都从这里取）。
     device_name: Mutex<String>,
     pub next_conn_id: AtomicU64,
@@ -121,6 +127,9 @@ impl Shared {
             last_seen: Mutex::new(HashMap::new()),
             port_cache: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
+            accept_mode: AtomicU8::new(payload::ACCEPT_MODE_SPOOL),
+            auto_accept_sec: AtomicU64::new(payload::DEFAULT_AUTO_ACCEPT_SEC),
+            offers: Mutex::new(HashMap::new()),
             device_name: Mutex::new(initial_device_name),
             next_conn_id: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),

@@ -857,7 +857,7 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
     if parsed.payload_size != 0 && parsed.payload_port != 0 && !device_id.is_empty() {
         let trusted = shared.trusted_cert(&device_id).is_some();
         if trusted {
-            transfer_id = payload::start_receive(
+            transfer_id = payload::offer_incoming(
                 shared,
                 &device_id,
                 &handle.host,

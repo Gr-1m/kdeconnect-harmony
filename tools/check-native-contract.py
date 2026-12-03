@@ -42,16 +42,14 @@ ADAPTER_METHODS = {
     "refreshDiscovery": "triggerBroadcast",
     "sendFile": "sendPayload",
     "cancelTransfer": "cancelPayload",
+    "acceptTransfer": "keepPayload（offer 未决时 = 接受）",
+    "rejectTransfer": "discardPayload（offer 未决时 = 拒绝）",
 }
 
 # 无 native 后端、由 bridge 以 stub（E105 + 日志）承接（CCR-3 §2.4 + MSG275 建议）
 STUB_METHODS = {
+    # SFTP 插件未实装（Q3 裁决不广告该能力）⇒ bridge 以 E105 + 日志承接。
     "setSftpRoots",
-    "setAutoAcceptSec",
-    "setAcceptMode",
-    "networkChanged",
-    "acceptTransfer",
-    "rejectTransfer",
 }
 
 # 协议层类型（非插件能力，恒广告）

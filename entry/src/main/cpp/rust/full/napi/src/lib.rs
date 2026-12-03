@@ -323,6 +323,27 @@ pub fn discard_payload(transfer_id: i64) -> bool {
 }
 
 #[napi]
+pub fn set_accept_mode(mode: String) -> bool {
+    stack::current()
+        .map(|stack| stack.set_accept_mode(&mode))
+        .unwrap_or(false)
+}
+
+#[napi]
+pub fn set_auto_accept_sec(sec: i64) -> bool {
+    stack::current()
+        .map(|stack| stack.set_auto_accept_sec(sec))
+        .unwrap_or(false)
+}
+
+#[napi]
+pub fn network_changed(_network_json: String) {
+    if let Some(stack) = stack::current() {
+        stack.network_changed();
+    }
+}
+
+#[napi]
 pub fn cancel_payload(transfer_id: i64) {
     if transfer_id > 0 {
         if let Some(stack) = stack::current() {

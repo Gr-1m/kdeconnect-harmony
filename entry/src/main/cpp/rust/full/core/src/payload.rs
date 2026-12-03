@@ -55,6 +55,27 @@ struct JobState {
     message: String,
 }
 
+/// 接收模式（对应契约 `setAcceptMode`；CCR-1a 默认 spool）。
+pub const ACCEPT_MODE_SPOOL: u8 = 0;
+pub const ACCEPT_MODE_OFFER: u8 = 1;
+/// offer 模式默认自动接受超时（契约 `setAutoAcceptSec` 默认 10s）。
+pub const DEFAULT_AUTO_ACCEPT_SEC: u64 = 10;
+/// `setAutoAcceptSec` 上限（防呆）。
+pub const MAX_AUTO_ACCEPT_SEC: u64 = 3600;
+
+/// 待决的收取要约（offer 模式）：收到带 payload 的控制包先派 kind 11（TransferOffer），
+/// 由 `acceptTransfer(destPath)` / `rejectTransfer` 或超时决定。
+#[derive(Clone)]
+pub struct Offer {
+    pub id: u64,
+    pub device_id: String,
+    pub host: String,
+    pub port: u16,
+    pub payload_size: i64,
+    pub file_name: String,
+    pub deadline: Instant,
+}
+
 pub struct PayloadJob {
     pub id: u64,
     pub device_id: String,
@@ -66,6 +87,8 @@ pub struct PayloadJob {
     pub finished_at: Mutex<Option<Instant>>,
     state: Mutex<JobState>,
     pub spool_path: Mutex<String>,
+    /// offer 模式 acceptTransfer 指定的落盘路径（收完自动 keep）。
+    pickup_dest: Mutex<String>,
     shutdown: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     deadline: Mutex<Option<Instant>>,
@@ -87,6 +110,7 @@ impl PayloadJob {
             finished_at: Mutex::new(None),
             state: Mutex::new(JobState::default()),
             spool_path: Mutex::new(String::new()),
+            pickup_dest: Mutex::new(String::new()),
             shutdown: AtomicBool::new(false),
             socket: Mutex::new(None),
             deadline: Mutex::new(Some(now + Duration::from_millis(PAYLOAD_ACCEPT_TIMEOUT_MS))),
@@ -99,6 +123,13 @@ impl PayloadJob {
                     .unwrap_or(now),
             ),
         }
+    }
+
+    fn take_pickup_dest(&self) -> String {
+        self.pickup_dest
+            .lock()
+            .map(|mut d| std::mem::take(&mut *d))
+            .unwrap_or_default()
     }
 
     fn set_socket(&self, stream: &TcpStream) {
@@ -502,6 +533,42 @@ pub fn start_receive(
     payload_size: i64,
     body_json: &str,
 ) -> u64 {
+    start_receive_impl(
+        shared,
+        ReceiveSpec {
+            preset_id: 0,
+            device_id,
+            host,
+            port,
+            payload_size,
+            file_name: body_file_name(body_json),
+            pickup_dest: "",
+        },
+    )
+}
+
+/// 接收任务的启动参数：`preset_id != 0` 复用 offer 已分配的 transferId（事件前后一致）；
+/// `pickup_dest` 非空 ⇒ 收完自动落到该路径（offer 模式 `acceptTransfer(tid, dest)`）。
+struct ReceiveSpec<'a> {
+    preset_id: u64,
+    device_id: &'a str,
+    host: &'a str,
+    port: u16,
+    payload_size: i64,
+    file_name: String,
+    pickup_dest: &'a str,
+}
+
+fn start_receive_impl(shared: &Arc<Shared>, spec: ReceiveSpec<'_>) -> u64 {
+    let ReceiveSpec {
+        preset_id,
+        device_id,
+        host,
+        port,
+        payload_size,
+        file_name,
+        pickup_dest,
+    } = spec;
     if !valid_device_id(device_id) {
         return 0;
     }
@@ -512,7 +579,11 @@ pub fn start_receive(
     if fs::create_dir_all(&dir).is_err() {
         return 0;
     }
-    let id = shared.alloc_job_id();
+    let id = if preset_id != 0 {
+        preset_id
+    } else {
+        shared.alloc_job_id()
+    };
     let spool = format!("{dir}/payload_{id}.bin");
     let file = match OpenOptions::new()
         .write(true)
@@ -529,12 +600,15 @@ pub fn start_receive(
     let job = Arc::new(PayloadJob::new(
         id,
         device_id.to_owned(),
-        body_file_name(body_json),
+        file_name,
         false,
         payload_size,
     ));
     if let Ok(mut p) = job.spool_path.lock() {
         *p = spool;
+    }
+    if let Ok(mut d) = job.pickup_dest.lock() {
+        *d = pickup_dest.to_owned();
     }
     if let Ok(mut jobs) = shared.jobs.lock() {
         jobs.insert(id, job.clone());
@@ -565,6 +639,144 @@ pub fn start_receive(
         })
         .ok();
     id
+}
+
+/// 收到带 payload 的控制包时的入口：spool 模式直接收，offer 模式先派 kind 11 待决。
+pub fn offer_incoming(
+    shared: &Arc<Shared>,
+    device_id: &str,
+    host: &str,
+    port: u16,
+    payload_size: i64,
+    body_json: &str,
+) -> u64 {
+    if shared.accept_mode.load(Ordering::Relaxed) != ACCEPT_MODE_OFFER {
+        return start_receive(shared, device_id, host, port, payload_size, body_json);
+    }
+    if !valid_device_id(device_id) || format!("{host}:{port}").parse::<SocketAddrV4>().is_err() {
+        return 0;
+    }
+    if fs::create_dir_all(spool_dir(shared)).is_err() {
+        return 0;
+    }
+    let id = shared.alloc_job_id();
+    let sec = shared.auto_accept_sec.load(Ordering::Relaxed).max(1);
+    let offer = Offer {
+        id,
+        device_id: device_id.to_owned(),
+        host: host.to_owned(),
+        port,
+        payload_size,
+        file_name: body_file_name(body_json),
+        deadline: Instant::now() + Duration::from_secs(sec),
+    };
+    if let Ok(mut offers) = shared.offers.lock() {
+        offers.insert(id, offer.clone());
+    }
+    emit_offer_state(shared, &offer, "offer", code::OK, "");
+    id
+}
+
+fn emit_offer_state(shared: &Shared, offer: &Offer, state: &str, error_code: i32, message: &str) {
+    shared.emit_event(NetEvent {
+        event_type: EventType::PayloadTransfer,
+        device_id: offer.device_id.clone(),
+        payload_transfer_id: offer.id,
+        payload_direction_send: false,
+        payload_state: state.to_owned(),
+        payload_file_name: offer.file_name.clone(),
+        payload_size: offer.payload_size,
+        payload_transfer_port: offer.port,
+        error_code,
+        error_message: message.to_owned(),
+        ..Default::default()
+    });
+}
+
+/// 接受待决要约（= `acceptTransfer(transferId, destPath)`）；`dest_path` 非空则收完自动落盘。
+pub fn accept_offer(shared: &Arc<Shared>, id: u64, dest_path: &str) -> bool {
+    let Some(offer) = shared.offers.lock().ok().and_then(|mut o| o.remove(&id)) else {
+        return false;
+    };
+    if !dest_path.is_empty() && dest_path.contains("..") {
+        loge!("payload offer accept: invalid destPath '{dest_path}' (id={id})");
+        emit_offer_state(
+            shared,
+            &offer,
+            "cancelled",
+            code::USER_CANCELLED,
+            "invalid dest path",
+        );
+        return false;
+    }
+    let started = start_receive_impl(
+        shared,
+        ReceiveSpec {
+            preset_id: id,
+            device_id: &offer.device_id,
+            host: &offer.host,
+            port: offer.port,
+            payload_size: offer.payload_size,
+            file_name: offer.file_name.clone(),
+            pickup_dest: dest_path,
+        },
+    );
+    if started == 0 {
+        emit_offer_state(
+            shared,
+            &offer,
+            "failed",
+            code::INTERRUPTED,
+            "transfer offer start failed",
+        );
+        return false;
+    }
+    true
+}
+
+/// 拒绝待决要约（= `rejectTransfer`）：派 TransferDone(cancelled)，不留文件。
+pub fn reject_offer(shared: &Shared, id: u64) -> bool {
+    let Some(offer) = shared.offers.lock().ok().and_then(|mut o| o.remove(&id)) else {
+        return false;
+    };
+    emit_offer_state(
+        shared,
+        &offer,
+        "cancelled",
+        code::USER_CANCELLED,
+        "rejected by local user",
+    );
+    true
+}
+
+/// 接收完成：若带 pickup_dest（offer 模式 acceptTransfer 指定）则先把 spool 落到目标路径，
+/// 让 finished 事件直接带最终路径；随后移除任务（不再走 spool 超时回收）。
+fn finish_receive(shared: &Shared, job: &Arc<PayloadJob>) {
+    let dest = job.take_pickup_dest();
+    let spool = job.spool_path.lock().map(|p| p.clone()).unwrap_or_default();
+    if !dest.is_empty() && !spool.is_empty() {
+        let ok = match fs::rename(&spool, &dest) {
+            Ok(()) => true,
+            Err(_) => copy_then_remove(&spool, &dest),
+        };
+        if !ok {
+            loge!("payload auto-keep failed (id={}, dest={dest})", job.id);
+            job.finish(
+                shared,
+                "failed",
+                code::DISK_FAILED,
+                "auto-keep to destPath failed",
+            );
+            return;
+        }
+        if let Ok(mut p) = job.spool_path.lock() {
+            *p = dest;
+        }
+        if let Ok(mut jobs) = shared.jobs.lock() {
+            jobs.remove(&job.id);
+        }
+    }
+    job.finish(shared, "finished", 0, "");
 }
 
 fn receive_thread(shared: Arc<Shared>, job: Arc<PayloadJob>, addr: SocketAddrV4, mut file: File) {
@@ -699,12 +911,12 @@ fn receive_thread(shared: Arc<Shared>, job: Arc<PayloadJob>, addr: SocketAddrV4,
             }
         }
         if job.total >= 0 && job.done.load(Ordering::Relaxed) >= job.total {
-            job.finish(&shared, "finished", 0, "");
+            finish_receive(&shared, &job);
             return;
         }
         if eof {
             if job.total < 0 {
-                job.finish(&shared, "finished", 0, "");
+                finish_receive(&shared, &job);
             } else {
                 job.finish(
                     &shared,
@@ -716,7 +928,7 @@ fn receive_thread(shared: Arc<Shared>, job: Arc<PayloadJob>, addr: SocketAddrV4,
             return;
         }
     }
-    job.finish(&shared, "finished", 0, "");
+    finish_receive(&shared, &job);
 }
 
 fn tls_handshake(
@@ -780,7 +992,20 @@ fn tls_write_all(
     tls_flush(session, stream)
 }
 
-pub fn settle(shared: &Shared, id: u64, dest_path: &str, keep: bool) -> bool {
+pub fn settle(shared: &Arc<Shared>, id: u64, dest_path: &str, keep: bool) -> bool {
+    // offer 未决：keep = 接受（destPath 落盘），否则拒绝。
+    if shared
+        .offers
+        .lock()
+        .map(|o| o.contains_key(&id))
+        .unwrap_or(false)
+    {
+        return if keep {
+            accept_offer(shared, id, dest_path)
+        } else {
+            reject_offer(shared, id)
+        };
+    }
     let job = shared
         .jobs
         .lock()
@@ -828,6 +1053,15 @@ fn copy_then_remove(src: &str, dst: &str) -> bool {
 }
 
 pub fn cancel(shared: &Shared, id: u64) {
+    if shared
+        .offers
+        .lock()
+        .map(|o| o.contains_key(&id))
+        .unwrap_or(false)
+    {
+        reject_offer(shared, id);
+        return;
+    }
     let job = shared
         .jobs
         .lock()
@@ -846,6 +1080,29 @@ pub fn cancel(shared: &Shared, id: u64) {
 }
 
 pub fn on_device_down(shared: &Shared, device_id: &str) {
+    let dropped: Vec<Offer> = shared
+        .offers
+        .lock()
+        .map(|mut offers| {
+            let ids: Vec<u64> = offers
+                .values()
+                .filter(|o| o.device_id == device_id)
+                .map(|o| o.id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| offers.remove(&id))
+                .collect()
+        })
+        .unwrap_or_default();
+    for offer in dropped {
+        emit_offer_state(
+            shared,
+            &offer,
+            "cancelled",
+            code::INTERRUPTED,
+            "control connection closed",
+        );
+    }
     let jobs: Vec<Arc<PayloadJob>> = shared
         .jobs
         .lock()
@@ -863,7 +1120,27 @@ pub fn on_device_down(shared: &Shared, device_id: &str) {
     }
 }
 
-pub fn tick(shared: &Shared, now: Instant) {
+pub fn tick(shared: &Arc<Shared>, now: Instant) {
+    // offer 超时 ⇒ 自动接受（契约 `setAutoAcceptSec`，默认 10s）。
+    let expired_offers: Vec<Offer> = shared
+        .offers
+        .lock()
+        .map(|offers| {
+            offers
+                .values()
+                .filter(|o| now > o.deadline)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    for offer in expired_offers {
+        if accept_offer(shared, offer.id, "") {
+            logi!(
+                "[KDC-PAYLOAD] offer auto-accepted id={} (timeout)",
+                offer.id
+            );
+        }
+    }
     let jobs: Vec<Arc<PayloadJob>> = shared
         .jobs
         .lock()

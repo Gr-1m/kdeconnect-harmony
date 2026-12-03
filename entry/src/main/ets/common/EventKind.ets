@@ -9,8 +9,9 @@
 //   · `Log(14)`          → **LogStore**（不是内部事件；不得静默丢弃）；
 //   · `Error(17)`        → 内部 `error`（`errorCode`/`errorMessage`，按 `KcError` 分级处置 = B-3）；
 //   · 无内部事件的 kind  → **显式丢弃 + 日志**（`EngineStarted(0)`/`EngineInitFailed(1)`/`EngineStopped(2)`/
-//                          `DeviceUpdated(5)`/`Unpaired(6)`/`PairResult(8)`/`TransferOffer(11)`：native `kind_of` 当前不产出，
+//                          `DeviceUpdated(5)`/`Unpaired(6)`/`PairResult(8)`：native `kind_of` 当前不产出，
 //                          出现即说明契约层新增了语义 ⇒ 必须记录而不是静默吞掉）；
+//   · `TransferOffer(11)` → 内部 `payloadTransfer`（offer 模式待决，`payloadState="offer"`；MSG282）。
 //   · 未知 kind          → 丢弃 + 日志；
 //   · 坏 JSON / kind 与 `type` 不一致 → 丢弃 + 日志（防契约漂移被静默吞下）。
 import { NetEvent } from './EventShapes';
@@ -47,6 +48,7 @@ export const EVENT_KIND_TO_TYPE: Map<number, string> = new Map<number, string>([
   [7, 'pairingRequest'],
   [9, 'packetReceived'],
   [10, 'payloadTransfer'],
+  [11, 'payloadTransfer'],
   [12, 'payloadTransfer'],
   [13, 'payloadTransfer'],
   [15, 'connected'],

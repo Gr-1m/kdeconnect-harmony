@@ -69,14 +69,16 @@ export interface KcApi {
 
   /** JSON: {roots:string[]}; empty roots disables SFTP browsing. */
   setSftpRoots(roots: string): void;
-  /** transferOffer auto-accept timeout; default 10 seconds. */
-  setAutoAcceptSec(sec: number): void;
+  /** offer 模式自动接受超时（秒，默认 10，夹在 1..=3600）；false = 未启动/参数非法。 */
+  setAutoAcceptSec(sec: number): boolean;
   /**
-   * 接收模式（CCR-1 符号；CCR-1a 认定当前实现只支持 spool）：
-   * - "spool"：先落盘，完成后 keep/discard（**当前默认，实装**）；
-   * - "offer"：transferOffer 后 acceptTransfer(destPath)（**未实装**，bridge 返回 E105 + 日志）。
+   * 接收模式（native 已实装 offer 模式，MSG282）：
+   * - "spool"（默认）：先落盘，完成后 acceptTransfer/rejectTransfer（= keep/discard）；
+   * - "offer"：先派 TransferOffer(11)（payloadState="offer"），由 acceptTransfer(transferId, destPath)
+   *   或 rejectTransfer(transferId) 决定；setAutoAcceptSec 超时自动接受。
+   * 返回 false = 未启动/未知模式。
    */
-  setAcceptMode(mode: "offer" | "spool"): void;
+  setAcceptMode(mode: "offer" | "spool"): boolean;
 }
 
 /** Event kinds (payload shape is documented in docs/kdeconnect-oh/08 §3). */

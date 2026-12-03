@@ -25,12 +25,13 @@ export default function eventKindTest(): void {
     });
 
     it('TestEventKind_mappedKindsCoverNativeKindOf', 0, () => {
-      // native `kind_of` 的产出集合：3/4/7/9/15/16/17 + 10/12/13
-      const expected: number[] = [3, 4, 7, 9, 10, 12, 13, 15, 16, 17];
+      // native `kind_of` 的产出集合：3/4/7/9/15/16/17 + 10/11/12/13（11 = offer 模式 TransferOffer）
+      const expected: number[] = [3, 4, 7, 9, 10, 11, 12, 13, 15, 16, 17];
       for (const k of expected) {
         expect(EVENT_KIND_TO_TYPE.get(k) !== undefined).assertTrue();
       }
       expect(EVENT_KIND_TO_TYPE.get(10)).assertEqual('payloadTransfer');
+      expect(EVENT_KIND_TO_TYPE.get(11)).assertEqual('payloadTransfer');
       expect(EVENT_KIND_TO_TYPE.get(15)).assertEqual('connected');
       expect(EVENT_KIND_TO_TYPE.get(17)).assertEqual('error');
     });
@@ -47,6 +48,12 @@ export default function eventKindTest(): void {
         jsonOf('{"type":"payloadTransfer","payloadTransferId":7,"payloadState":"finished","payloadSize":100,"payloadBytesDone":100}'));
       expect(p?.payloadTransferId).assertEqual(7);
       expect(p?.payloadState).assertEqual('finished');
+      // offer 模式（MSG282）：kind 11 → payloadTransfer，state="offer"
+      const o: NetEvent | undefined = decodeEvent(11,
+        jsonOf('{"type":"payloadTransfer","payloadTransferId":9,"payloadState":"offer","payloadSize":512,"payloadFileName":"a.bin"}'));
+      expect(o?.payloadTransferId).assertEqual(9);
+      expect(o?.payloadState).assertEqual('offer');
+      expect(o?.payloadFileName).assertEqual('a.bin');
     });
 
     it('TestEventKind_logKindGoesToSinkNotEvent', 0, () => {

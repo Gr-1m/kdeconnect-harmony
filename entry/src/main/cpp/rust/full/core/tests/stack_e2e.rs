@@ -13,6 +13,9 @@ use kdc_native::events;
 use kdc_native::stack::Stack;
 use kdc_native::types::{EventType, NetConfig, NetEvent, TlsRole};
 
+/// kind 回调是进程级单例（`events::set_kind_callback`）⇒ 共享它的用例必须串行。
+static KIND_SINK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn device_id(ch: char) -> String {
     std::iter::repeat_n(ch, 32).collect()
 }
@@ -1003,10 +1006,30 @@ fn set_device_name_resends_identity_to_peers() {
     b.stop();
 }
 
+/// 等待 kind 通道里出现满足谓词的事件（kind 汇为进程级、异步投递 ⇒ 轮询）。
+fn wait_kind(
+    seen: &Arc<std::sync::Mutex<Vec<(i32, String)>>>,
+    secs: u64,
+    pred: impl Fn(i32, &str) -> bool,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let hit = seen
+            .lock()
+            .map(|g| g.iter().any(|(k, j)| pred(*k, j.as_str())))
+            .unwrap_or(false);
+        if hit || Instant::now() > deadline {
+            return hit;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// 阶段 B · B-1 依赖：kind 通道（`setOnEvent`）在**真实链路**上按冻结 `EventKind` 投递。
 #[test]
 fn kind_channel_emits_frozen_kinds_on_real_link() {
     use std::sync::{Arc, Mutex};
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let seen: Arc<Mutex<Vec<(i32, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
@@ -1102,7 +1125,350 @@ fn kind_channel_emits_frozen_kinds_on_real_link() {
         "本用例只连一台设备，不应出现 DeviceVisible/Gone：{kinds:?}"
     );
 
+    // 16（Disconnected）：主动断开后应出现，json 带对端 deviceId（端到端证据）
+    a.disconnect(&b_id);
+    assert!(
+        wait_kind(&seen, 5, |kind, json| kind == 16
+            && json.contains("\"disconnected\"")
+            && json.contains(&b_id)),
+        "断开后应看到 kind 16（Disconnected）且带对端 id"
+    );
+
+    // 17（Error）：连一个关闭端口 ⇒ 301 PEER_NOT_CONNECTED，json 含 errorCode（端到端证据）
+    assert!(a.connect_to_peer("127.0.0.1".to_owned(), 65533));
+    assert!(
+        wait_kind(&seen, 8, |kind, json| kind == 17
+            && json.contains("\"errorCode\":301")),
+        "连接关闭端口应产生 kind 17（Error）且 errorCode=301"
+    );
+
     events::set_kind_callback(None);
+    a.stop();
+    b.stop();
+}
+
+// ---------------------------------------------------------------------------
+// offer 模式（契约 `setAcceptMode("offer")` / `setAutoAcceptSec` / kind 11）
+// ---------------------------------------------------------------------------
+
+/// 建立一对已配对、已互设信任的栈（供 offer 用例复用）。
+#[allow(clippy::too_many_arguments)]
+fn paired_pair(
+    a_ch: char,
+    b_ch: char,
+    a_tcp: u16,
+    b_tcp: u16,
+    a_udp: u16,
+    b_udp: u16,
+    a_spool: &str,
+    b_spool: &str,
+) -> (Arc<Stack>, Arc<Stack>, String, String, Events) {
+    let events_sink = Events::new();
+    let a_id = device_id(a_ch);
+    let b_id = device_id(b_ch);
+    let _ = std::fs::remove_dir_all(a_spool);
+    let _ = std::fs::remove_dir_all(b_spool);
+    let a = Stack::start(config(a_ch, "offer-a", a_tcp, a_udp, a_spool)).expect("start a");
+    let b = Stack::start(config(b_ch, "offer-b", b_tcp, b_udp, b_spool)).expect("start b");
+    assert!(a.connect_to_peer("127.0.0.1".to_owned(), b.bound_tcp_port()));
+    assert!(
+        events_sink
+            .wait(Duration::from_secs(10), |e| {
+                e.event_type == EventType::Connected && e.device_id == b_id
+            })
+            .is_some(),
+        "A 应连上 B"
+    );
+    let peer_of_a = a.get_peer_certificate(&b_id);
+    let peer_of_b = b.get_peer_certificate(&a_id);
+    a.set_trusted_certificate(&b_id, &peer_of_a);
+    b.set_trusted_certificate(&a_id, &peer_of_b);
+    (a, b, a_id, b_id, events_sink)
+}
+
+fn install_kind_sink() -> Arc<Mutex<Vec<(i32, String)>>> {
+    let seen: Arc<Mutex<Vec<(i32, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    events::set_kind_callback(Some(Arc::new(move |kind: i32, json: String| {
+        if let Ok(mut guard) = sink.lock() {
+            guard.push((kind, json));
+        }
+    })));
+    seen
+}
+
+fn offer_tid_for_file(seen: &Arc<Mutex<Vec<(i32, String)>>>, file_name: &str) -> u64 {
+    let json = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, j)| *k == 11 && j.contains(file_name))
+        .map(|(_, j)| j.clone())
+        .expect("应已收到 TransferOffer(11)");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("offer json 合法");
+    assert_eq!(v["payloadState"], "offer");
+    assert_eq!(v["payloadDirection"], "receive");
+    v["payloadTransferId"].as_u64().expect("payloadTransferId")
+}
+
+#[test]
+fn offer_mode_accept_keeps_to_dest() {
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = install_kind_sink();
+    let (a, b, a_id, _b_id, _events_sink) = paired_pair(
+        'W',
+        'X',
+        18120,
+        18121,
+        19220,
+        19221,
+        "/tmp/kdc-rust-e2e-offer-a",
+        "/tmp/kdc-rust-e2e-offer-b",
+    );
+
+    assert!(a.set_accept_mode("offer"), "offer 模式应可用");
+    assert!(a.set_auto_accept_sec(60), "超时应可调（测试内不触发）");
+    assert!(!a.set_accept_mode("bogus"), "非法模式应拒绝");
+
+    let src = "/tmp/kdc-rust-e2e-offer-src.bin";
+    let dest = "/tmp/kdc-rust-e2e-offer-dst.bin";
+    let _ = std::fs::remove_file(dest);
+    std::fs::write(src, vec![7u8; 128 * 1024]).unwrap();
+    let sent = b.send_payload(
+        &a_id,
+        "kdeconnect.share.request",
+        "{\"filename\":\"offer.bin\"}",
+        src,
+    );
+    assert_ne!(sent, 0, "B 应能发起发送");
+
+    assert!(
+        wait_kind(&seen, 10, |k, j| k == 11 && j.contains("offer.bin")),
+        "A 应先派 TransferOffer(11)（而不是直接 started）"
+    );
+    let tid = offer_tid_for_file(&seen, "offer.bin");
+    let tid_key = format!("\"payloadTransferId\":{tid}");
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(k, j)| (*k == 10 || *k == 13) && j.contains(&tid_key)),
+        "接受前不得出现 started/done（offer 应先待决）"
+    );
+
+    assert!(a.keep_payload(tid, dest), "接受 offer 应成功");
+    assert!(
+        wait_kind(&seen, 15, |k, j| k == 13
+            && j.contains("\"payloadState\":\"finished\"")
+            && j.contains(&tid_key)
+            && j.contains(dest)),
+        "收完 finished 事件应直接带 dest 路径"
+    );
+    assert_eq!(std::fs::read(dest).unwrap().len(), 128 * 1024);
+
+    events::set_kind_callback(None);
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn offer_mode_reject_emits_cancelled_without_file() {
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = install_kind_sink();
+    let (a, b, a_id, _b_id, _events_sink) = paired_pair(
+        'Y',
+        'Z',
+        18122,
+        18123,
+        19222,
+        19223,
+        "/tmp/kdc-rust-e2e-offer2-a",
+        "/tmp/kdc-rust-e2e-offer2-b",
+    );
+    assert!(a.set_accept_mode("offer"));
+    assert!(a.set_auto_accept_sec(60));
+
+    let src = "/tmp/kdc-rust-e2e-offer2-src.bin";
+    std::fs::write(src, vec![9u8; 32 * 1024]).unwrap();
+    assert_ne!(
+        b.send_payload(
+            &a_id,
+            "kdeconnect.share.request",
+            "{\"filename\":\"reject.bin\"}",
+            src,
+        ),
+        0
+    );
+    assert!(
+        wait_kind(&seen, 10, |k, j| k == 11 && j.contains("reject.bin")),
+        "应收到 TransferOffer(11)"
+    );
+    let tid = offer_tid_for_file(&seen, "reject.bin");
+    let tid_key = format!("\"payloadTransferId\":{tid}");
+
+    assert!(a.discard_payload(tid), "拒绝 offer 应成功");
+    assert!(
+        wait_kind(&seen, 10, |k, j| k == 13
+            && j.contains("\"payloadState\":\"cancelled\"")
+            && j.contains(&tid_key)),
+        "拒绝后应派 TransferDone(cancelled)"
+    );
+    assert!(
+        !std::path::Path::new(&format!(
+            "{}/payload_{tid}.bin",
+            "/tmp/kdc-rust-e2e-offer2-a"
+        ))
+        .exists(),
+        "拒绝的 offer 不得留下 spool 文件"
+    );
+
+    events::set_kind_callback(None);
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn offer_mode_auto_accepts_after_timeout() {
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = install_kind_sink();
+    let (a, b, a_id, _b_id, _events_sink) = paired_pair(
+        'Q',
+        'R',
+        18124,
+        18125,
+        19224,
+        19225,
+        "/tmp/kdc-rust-e2e-offer3-a",
+        "/tmp/kdc-rust-e2e-offer3-b",
+    );
+    assert!(a.set_accept_mode("offer"));
+    assert!(a.set_auto_accept_sec(1));
+
+    let src = "/tmp/kdc-rust-e2e-offer3-src.bin";
+    std::fs::write(src, vec![5u8; 16 * 1024]).unwrap();
+    assert_ne!(
+        b.send_payload(
+            &a_id,
+            "kdeconnect.share.request",
+            "{\"filename\":\"auto.bin\"}",
+            src,
+        ),
+        0
+    );
+    assert!(
+        wait_kind(&seen, 10, |k, j| k == 11 && j.contains("auto.bin")),
+        "应收到 TransferOffer(11)"
+    );
+    let tid = offer_tid_for_file(&seen, "auto.bin");
+    let tid_key = format!("\"payloadTransferId\":{tid}");
+    // 不做任何决定 ⇒ 超时（1s）后自动接受并完成（落 spool）
+    assert!(
+        wait_kind(&seen, 20, |k, j| k == 13
+            && j.contains("\"payloadState\":\"finished\"")
+            && j.contains(&tid_key)),
+        "超时后应自动接受并完成"
+    );
+    let finished_json = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, j)| {
+            *k == 13 && j.contains("\"payloadState\":\"finished\"") && j.contains(&tid_key)
+        })
+        .map(|(_, j)| j.clone())
+        .expect("finished json");
+    let v: serde_json::Value = serde_json::from_str(&finished_json).unwrap();
+    let path = v["payloadFilePath"].as_str().expect("payloadFilePath");
+    assert!(
+        std::path::Path::new(path).exists(),
+        "自动接受的完成文件应落 spool"
+    );
+
+    events::set_kind_callback(None);
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn network_changed_rebroadcasts_presence() {
+    // 契约 `networkChanged`：网络切换后立即重广播（广播地址每次发送时重新枚举接口）。
+    let events_sink = Events::new();
+    // 发现要求双方监听同一 UDP 端口（生产恒 1716；host 测试靠 SO_REUSEADDR 共享）。
+    let a = Stack::start(config(
+        'M',
+        "net-a",
+        18130,
+        19230,
+        "/tmp/kdc-rust-e2e-net-a",
+    ))
+    .expect("start a");
+    let b = Stack::start(config(
+        'N',
+        "net-b",
+        18131,
+        19230,
+        "/tmp/kdc-rust-e2e-net-b",
+    ))
+    .expect("start b");
+    let a_id = device_id('M');
+
+    // 先等到 B 自然发现 A（首轮广播）。
+    assert!(
+        events_sink
+            .wait(Duration::from_secs(10), |e| {
+                e.event_type == EventType::DeviceDiscovered && e.device_id == a_id
+            })
+            .is_some(),
+        "B 应先自然发现 A"
+    );
+    // 越过发现去重窗（2s），再触发 networkChanged ⇒ 应立即在新接口重广播并被 B 重新发现。
+    std::thread::sleep(Duration::from_millis(2_500));
+    let before = events_sink
+        .sink
+        .lock()
+        .map(|g| {
+            g.iter()
+                .filter(|e| e.event_type == EventType::DeviceDiscovered && e.device_id == a_id)
+                .count()
+        })
+        .unwrap_or(0);
+    let mark = events_sink.sink.lock().map(|g| g.len()).unwrap_or(0);
+    a.network_changed();
+    // 必须看到 **mark 之后** 的新事件（`Events::wait` 会命中旧事件，不能用于「新事件」判定）。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut fresh = false;
+    while Instant::now() < deadline {
+        fresh = events_sink
+            .sink
+            .lock()
+            .map(|g| {
+                g.get(mark..)
+                    .map(|tail| {
+                        tail.iter().any(|e| {
+                            e.event_type == EventType::DeviceDiscovered && e.device_id == a_id
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if fresh {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fresh, "networkChanged 后 B 应重新发现 A");
+    let after = events_sink
+        .sink
+        .lock()
+        .map(|g| {
+            g.iter()
+                .filter(|e| e.event_type == EventType::DeviceDiscovered && e.device_id == a_id)
+                .count()
+        })
+        .unwrap_or(0);
+    assert!(after > before, "networkChanged 应产生新的 DeviceDiscovered");
+
     a.stop();
     b.stop();
 }

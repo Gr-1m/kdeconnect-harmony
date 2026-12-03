@@ -308,6 +308,35 @@ impl Stack {
         payload::cancel(&self.shared, transfer_id);
     }
 
+    /// 接收模式（契约 `setAcceptMode`）：`spool` | `offer`；非法值返回 false。
+    pub fn set_accept_mode(&self, mode: &str) -> bool {
+        let value = match mode {
+            "spool" => payload::ACCEPT_MODE_SPOOL,
+            "offer" => payload::ACCEPT_MODE_OFFER,
+            _ => return false,
+        };
+        self.shared.accept_mode.store(value, Ordering::Relaxed);
+        true
+    }
+
+    /// offer 模式自动接受超时（秒，契约 `setAutoAcceptSec`；夹在 1..=3600）。
+    pub fn set_auto_accept_sec(&self, sec: i64) -> bool {
+        if sec < 0 {
+            return false;
+        }
+        let clamped = (sec as u64).clamp(1, payload::MAX_AUTO_ACCEPT_SEC);
+        self.shared
+            .auto_accept_sec
+            .store(clamped, Ordering::Relaxed);
+        true
+    }
+
+    /// 网络变化提示（契约 `networkChanged`）：广播地址每次发送时重新枚举（getifaddrs），
+    /// 置 force 即刻在新接口上重广播，无需重建套接字。
+    pub fn network_changed(&self) {
+        self.shared.force_broadcast.store(true, Ordering::SeqCst);
+    }
+
     pub fn bound_tcp_port(&self) -> u16 {
         self.shared.bound_tcp_port.load(Ordering::Relaxed)
     }

@@ -60,7 +60,12 @@ export const contractVersion: () => number;
 
 /**
  * 冻结契约的 kind 事件通道（阶段 B · B-1）：回调收 `(kind, eventJson)`，kind 见 `contract/kcbridge.d.ts` 的 `EventKind`。
- * 与 `init(cb(NetEvent))` 并存：本通道只送**有冻结 kind** 的事件；`connected/disconnected/error` 暂无 kind，走类型化通道。
+ *
+ * - **CCR-3a 起 18 个 kind 全覆盖**：内部 8 类事件 — `DeviceVisible=3`、`DeviceGone=4`、`PairRequest=7`、`Packet=9`、
+ *   `TransferStarted=10`、`TransferProgress=12`、`TransferDone=13`、`Connected=15`、`Disconnected=16`、`Error=17`
+ *   （payload 三态折叠到 10/12/13；`Error` 载荷含 `errorCode`/`errorMessage`，供 `KC_E<code>` 处置）。
+ * - **单次注册**：与 `init` 同口径——只允许注册一次（重复调用返回错误），须在 `start()` 之前注册。
+ * - 与 `init(cb(NetEvent))` **并存**：类型化通道保留作过渡/回滚；桥层切换到本通道后即只消费 kind。
  */
 export const setOnEvent: (cb: (kind: number, eventJson: string) => void) => void;
 
@@ -120,13 +125,29 @@ export const triggerBroadcast: () => void;
 export const sendPayload: (deviceId: string, packetType: string, bodyJson: string, filePath: string) => number;
 
 // 接收完成（finished）后的处置：keepPayload 会把 spool 文件转移到 destPath（拒绝含 ".." 的路径）。
+// offer 模式下若 transferId 为**未决 offer**：即接受该 offer（= acceptTransfer），收完自动落到 destPath，
+// finished 事件的 payloadFilePath 直接给最终路径。
 export const keepPayload: (transferId: number, destPath: string) => boolean;
 
-// 丢弃已完成接收的 spool 文件。
+// 丢弃已完成接收的 spool 文件；offer 模式下若 transferId 为**未决 offer**：即拒绝（= rejectTransfer），
+// 派 TransferDone(cancelled)，不留文件。
 export const discardPayload: (transferId: number) => boolean;
 
-// 双向取消（关闭 payload socket，对端可见的取消信号）。
+// 双向取消（关闭 payload socket，对端可见的取消信号；未决 offer 则等价 rejectTransfer）。
 export const cancelPayload: (transferId: number) => void;
+
+// 接收模式（契约 setAcceptMode）：
+// - "spool"（默认）：收到 payload 直接收到 spool，完成后由 keepPayload/discardPayload 处置；
+// - "offer"：先派 kind 11（TransferOffer，payloadState="offer"），等 keepPayload(accept)/discardPayload(reject)
+//   或 setAutoAcceptSec 超时自动接受。
+// 非法值返回 false（不改变当前模式）。
+export const setAcceptMode: (mode: string) => boolean;
+
+// offer 模式自动接受超时（秒，默认 10；夹在 1..=3600）。
+export const setAutoAcceptSec: (sec: number) => boolean;
+
+// 网络变化提示（Wi-Fi/蜂窝切换等）：native 立即重广播 presence（广播地址每次发送时重新枚举接口）。
+export const networkChanged: (networkJson: string) => void;
 
 // --- 配对验证码（AP-1b 提案，待 ZCode 实现 / CodeArts 评审）---
 
