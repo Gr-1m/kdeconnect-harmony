@@ -4,7 +4,7 @@
 
 A HarmonyOS (OpenHarmony API 26) port of [KDE Connect](https://kdeconnect.kde.org/) — the multi-platform tool that lets your devices communicate over the local network.
 
-> **Status**: **0.8.4** — native stack fully migrated to Rust (`ohos-rs` + `rustls`, TLS 1.3/1.2). Core networking (UDP discovery, TCP, TLS, pairing), file sharing with batch progress UI, and the plugin set are functional. Verified on HarmonyOS emulators (foldable/tablet) and real devices (MatePad Mini, Mate 80 Pro) against KDE Desktop.
+> **Status**: **0.8.5** — native stack fully migrated to Rust (`ohos-rs` + `rustls`, TLS 1.3/1.2). Core networking (UDP discovery, TCP, TLS, pairing), file sharing with batch progress UI, and the plugin set are functional. Verified on HarmonyOS emulators (foldable/tablet) and real devices (MatePad Mini, Mate 80 Pro) against KDE Desktop.
 
 ## Screenshots
 

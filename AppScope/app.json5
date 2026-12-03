@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "org.kde.kdeconnect",
     "vendor": "kde",
-    "versionCode": 8,
-    "versionName": "0.8.4",
+    "versionCode": 9,
+    "versionName": "0.8.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

@@ -4,7 +4,7 @@
 
 [KDE Connect](https://kdeconnect.kde.org/) 的 HarmonyOS（OpenHarmony API 26）移植版——让你的设备通过局域网互相通信的多平台工具。
 
-> **状态**：**0.8.4** —— native 栈已全量迁移到 Rust（`ohos-rs` + `rustls`，TLS 1.3/1.2）。核心网络（UDP 发现、TCP、TLS、配对）、文件分享（批量进度 UI）与插件集可用。已在 HarmonyOS 模拟器（折叠/平板）与真机（MatePad Mini、Mate 80 Pro）上与 KDE 桌面端验证。
+> **状态**：**0.8.5** —— native 栈已全量迁移到 Rust（`ohos-rs` + `rustls`，TLS 1.3/1.2）。核心网络（UDP 发现、TCP、TLS、配对）、文件分享（批量进度 UI）与插件集可用。已在 HarmonyOS 模拟器（折叠/平板）与真机（MatePad Mini、Mate 80 Pro）上与 KDE 桌面端验证。
 
 ## 截图
 
