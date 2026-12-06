@@ -275,7 +275,27 @@ export class KcBridge {
    */
   static setOnEvent(cb: (kind: number, eventJson: string) => void): void {
     probeNative('setOnEvent', (): void => {
-      native.setOnEvent(cb);
+      // napi-ohos 的 ToNapiValue 把 (u32, String) 元组转成**单个 JS 数组**（array.rs impl_tuples），
+      // 运行期 native 回调首参实为 [kind, json]、第二参 undefined —— 直接透传 cb 会让
+      // decodeEvent 拿到数组 kind，EVENT_KIND_TO_TYPE.get(array) 恒 undefined ⇒ 全部事件被按
+      // "no internal event mapped" 丢弃（2026-12-06 真机实证：LogStore "native event dropped:
+      // kind=15,{...}"，connected/pairing/packet 无一到达控制器）。此处解构兼容，对外
+      // cb(kind, json) 契约不变；若 napi 将来改为双参投递，首分支自动接管。
+      native.setOnEvent((kind: number | object, json: string | undefined): void => {
+        let k: number = 0;
+        let j: string = '';
+        if (typeof kind === 'number' && typeof json === 'string') {
+          k = kind;
+          j = json;
+        } else if (kind instanceof Array) {
+          const arr: Array<Object> = kind as Array<Object>;
+          k = arr[0] as number;
+          j = arr.length > 1 ? arr[1] as string : '';
+        } else {
+          return;
+        }
+        cb(k, j);
+      });
     });
   }
   /**
