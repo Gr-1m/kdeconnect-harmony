@@ -402,10 +402,14 @@ fn incoming_inner(
         state.peer_cert_der = leaf;
         state.peer_cert_pem = pem.clone();
         state.peer_cn = cn;
-        if !state.connected_notified {
+        // 出站（client）方向此处的 deviceId 仍为空：identity 在 TLS 之后才到。
+        // 此时若发 Connected，ArkTS 会因 deviceId=='' 丢弃且 connected_notified 被占位，
+        // identity 到达后不再补发 ⇒ UI 永远看不到设备（2026-12-06 实测）。
+        // ⇒ 只在 deviceId 已知（入站/identity 已解析）时发；否则交给 identity 分支补发。
+        if !state.connected_notified && !state.device_id.is_empty() {
             state.connected_notified = true;
             shared.remember_peer_cert(&state.device_id, pem.clone());
-            shared.emit_connected(&state, true, &handle.host, handle.port);
+            shared.emit_connected(&state, handle.is_incoming, &handle.host, handle.port);
         }
     }
 
@@ -826,6 +830,12 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
             };
             shared.emit_pairing_request(&snapshot.0, &handle.host, handle.port);
             if snapshot.1 {
+                if !snapshot.0.peer_cert_pem.is_empty() {
+                    shared.remember_peer_cert(
+                        &snapshot.0.device_id,
+                        snapshot.0.peer_cert_pem.clone(),
+                    );
+                }
                 shared.emit_connected(&snapshot.0, handle.is_incoming, &handle.host, handle.port);
             }
         }
