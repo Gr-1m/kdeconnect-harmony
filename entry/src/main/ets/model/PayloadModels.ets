@@ -3,7 +3,9 @@
 // payload 传输状态模型（AP-2，契约见 libkdeconnect_napi/Index.d.ts v2）
 export type PayloadDirection = 'send' | 'receive';
 
-export type PayloadState = 'started' | 'progress' | 'finished' | 'failed' | 'cancelled';
+// 'offer'：offer 模式（契约 setAcceptMode=offer，CCR-5）下收到 TransferOffer(11) 的「待决」状态——
+// 尚未开始收数据，等用户接受/拒绝或 setAutoAcceptSec 超时自动接受。
+export type PayloadState = 'started' | 'progress' | 'offer' | 'finished' | 'failed' | 'cancelled';
 
 // 文件详情弹窗的按钮策略（MSG240 §4.2 / MSG243）：
 //  settled 且文件在 → 'openSaveAs'（打开 + 另存为，**不给丢弃**）；settled 但文件不在 → 'none'；

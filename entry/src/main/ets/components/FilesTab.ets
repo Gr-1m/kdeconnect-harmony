@@ -29,6 +29,11 @@ export struct FilesTab {
   cardMaterial: uiMaterial.Material | undefined = undefined;
   onCancelPayload: (p: PayloadTransfer) => void = () => {
   };
+  // CCR-5：offer 模式待决条目的接受/拒绝（超时由 native 自动接受）
+  onAcceptOffer: (p: PayloadTransfer) => void = () => {
+  };
+  onRejectOffer: (p: PayloadTransfer) => void = () => {
+  };
   // 点击某一行 → 打开「文件详情」弹窗（属性 + 另存为/丢弃/取消），弹层同样由 Index 渲染
   onOpenPayload: (transferId: number) => void = () => {
   };
@@ -106,6 +111,10 @@ export struct FilesTab {
     return p.state === 'started' || p.state === 'progress';
   }
 
+  private isOffer(p: PayloadTransfer): boolean {
+    return p.state === 'offer';
+  }
+
   private isPendingSave(p: PayloadTransfer): boolean {
     return p.direction === 'receive' && p.state === 'finished' && !p.settled;
   }
@@ -151,6 +160,12 @@ export struct FilesTab {
         },
         onCancel: (item: PayloadTransfer): void => {
           this.onCancelPayload(item);
+        },
+        onAcceptOffer: (item: PayloadTransfer): void => {
+          this.onAcceptOffer(item);
+        },
+        onRejectOffer: (item: PayloadTransfer): void => {
+          this.onRejectOffer(item);
         },
         onOpen: (tid: number): void => {
           this.onOpenPayload(tid);
@@ -211,6 +226,21 @@ export struct FilesTab {
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)
               }, (b: PayloadBatch) => `batch_${b.batchId}`)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }
+        }
+
+        // 待接收确认（offer 模式，CCR-5）：用户接受/拒绝，超时由 native 自动接受后转「传输中」
+        if (this.payloads().some((p: PayloadTransfer) => this.isOffer(p) && !this.inBatch(p))) {
+          GlassCard({ immersive: this.immersive, cardMaterial: this.cardMaterial }) {
+            Column({ space: 6 }) {
+              Text($r('app.string.files_offers'))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+              this.payloadList('offer', this.payloads().filter((p: PayloadTransfer) => this.isOffer(p) && !this.inBatch(p)))
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)

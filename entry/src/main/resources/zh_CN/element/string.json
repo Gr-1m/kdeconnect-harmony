@@ -879,6 +879,38 @@
     {
       "name": "files_open_failed",
       "value": "无法打开该文件"
+    },
+    {
+      "name": "files_offers",
+      "value": "待接收的传输"
+    },
+    {
+      "name": "files_offer_pending",
+      "value": "等待你的确认"
+    },
+    {
+      "name": "files_action_accept",
+      "value": "接收"
+    },
+    {
+      "name": "files_action_reject",
+      "value": "拒绝"
+    },
+    {
+      "name": "toast_offer_accept_failed",
+      "value": "接收失败"
+    },
+    {
+      "name": "file_offer_mode",
+      "value": "接收文件前确认"
+    },
+    {
+      "name": "file_offer_mode_desc",
+      "value": "先询问；超时后自动接收"
+    },
+    {
+      "name": "file_offer_auto_accept",
+      "value": "超时自动接收"
     }
   ]
 }

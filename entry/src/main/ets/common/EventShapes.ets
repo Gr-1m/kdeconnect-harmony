@@ -18,7 +18,7 @@ export type NetEventType =
   | 'error';
 
 export type PayloadDirection = 'send' | 'receive';
-export type PayloadState = 'started' | 'progress' | 'finished' | 'failed' | 'cancelled';
+export type PayloadState = 'started' | 'progress' | 'offer' | 'finished' | 'failed' | 'cancelled';
 
 export interface NetEventBase {
   type: NetEventType;

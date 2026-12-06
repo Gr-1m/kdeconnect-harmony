@@ -899,6 +899,38 @@
     {
       "name": "files_open_failed",
       "value": "Cannot open this file"
+    },
+    {
+      "name": "files_offers",
+      "value": "Incoming transfer requests"
+    },
+    {
+      "name": "files_offer_pending",
+      "value": "Awaiting your confirmation"
+    },
+    {
+      "name": "files_action_accept",
+      "value": "Accept"
+    },
+    {
+      "name": "files_action_reject",
+      "value": "Reject"
+    },
+    {
+      "name": "toast_offer_accept_failed",
+      "value": "Failed to accept the transfer"
+    },
+    {
+      "name": "file_offer_mode",
+      "value": "Confirm before receiving files"
+    },
+    {
+      "name": "file_offer_mode_desc",
+      "value": "Ask first; auto-accept after the timeout"
+    },
+    {
+      "name": "file_offer_auto_accept",
+      "value": "Auto-accept after"
     }
   ]
 }

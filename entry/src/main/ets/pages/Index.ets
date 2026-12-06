@@ -106,6 +106,10 @@ struct Index {
   // S2 §3.5：接收文件自动保存开关。真源放在 AppStorage，供「文件页侧边栏」的开关（面板被 HdsSideBar 缓存）双向绑定；
   // 页面 @Watch 负责同步到控制器（运行时门控）并持久化到 Preferences。
   @StorageLink('autoSaveFiles') @Watch('onAutoSaveFilesChanged') autoSaveFiles: boolean = true;
+  // CCR-5：接收前确认（offer 模式）+ 自动接受超时。真源放 AppStorage（文件页侧栏开关双向绑定）；
+  // 页面 @Watch 负责持久化 + 在 native start 之后调用 setAcceptMode/setAutoAcceptSec。
+  @StorageLink('offerMode') @Watch('onOfferModeChanged') offerMode: boolean = false;
+  @StorageLink('autoAcceptSec') @Watch('onAutoAcceptSecChanged') autoAcceptSec: number = 10;
   // 记住的设备详情弹窗（点击 remembered 列表行触发）
   @State rememberedDetail: RememberedDevice | undefined = undefined;
   @State immersiveSupported: boolean = false;
@@ -242,6 +246,13 @@ struct Index {
       this.settingsController.themeMode = parseInt(String(await pref.get('themeMode', '0')), 10) || THEME_FOLLOW_SYSTEM;
       this.settingsController.language = String(await pref.get('language', LANG_SYSTEM));
       this.autoSaveFiles = String(await pref.get('autoSaveFiles', '1')) === '1';
+      // CCR-5：接收模式（spool 默认 = 行为不变；offer = 先确认）与自动接受超时
+      this.settingsController.acceptMode = String(await pref.get('acceptMode', 'spool')) === 'offer'
+        ? 'offer' : 'spool';
+      const autoSecRaw: number = parseInt(String(await pref.get('autoAcceptSec', '10')), 10);
+      this.settingsController.autoAcceptSec = (autoSecRaw >= 1 && autoSecRaw <= 3600) ? autoSecRaw : 10;
+      this.offerMode = this.settingsController.acceptMode === 'offer';
+      this.autoAcceptSec = this.settingsController.autoAcceptSec;
       // P1-3：插件默认开关的用户覆盖（单键 JSON；坏数据由 parsePluginOverrides 忽略 ⇒ 回落契约默认）
       this.settingsController.loadPluginOverrides(String(await pref.get('pluginEnabled', '')));
       this.settingsController.autoSaveFiles = this.autoSaveFiles;
@@ -469,8 +480,16 @@ struct Index {
       this.notify.log(msg);
     };
     this.netWatcher.gate = (key: string, ms: number): boolean => this.actionGate(key, ms);
-    this.netWatcher.triggerBroadcast = (): void => {
-      this.triggerDiscoveryBroadcast();
+    // CCR-5：网络变化走冻结契约 `networkChanged`（native 重新枚举接口并立即重广播）。
+    // 快照载荷当前只用 trusted 位（native 侧忽略内容、自行枚举；契约字段为将来预留）。
+    this.netWatcher.networkChanged = (snapshotJson: string): void => {
+      try {
+        this.probeNative('networkChanged', (): void => {
+          KcBridge.networkChanged(snapshotJson);
+        });
+      } catch (e) {
+        this.notify.log('networkChanged unavailable: ' + (e instanceof Error ? e.message : 'unknown'));
+      }
     };
     // 阶段 3 批次 2 装配：MprisController + PayloadController 注入
     this.mprisController.log = (m: string): void => { this.notify.log(m); };
@@ -744,14 +763,14 @@ struct Index {
     this.applySettingsIfReady();
     // 回前台/首次进入时主动广播一次：对端广播间隔较长，若启动时刚好错过上一轮，
     // 设备页会长时间空着（用户 2026-09-16 反馈「列表里什么都没有」）。
-    // 有 3s 门控（actionGate 'net:triggerBroadcast'），不会放大主线程负担。
+    // 有 3s 门控（actionGate 'net:networkChanged'），不会放大主线程负担。
     this.triggerDiscoveryBroadcast();
   }
 
   // 点击/发包限频：同一「设备:动作」在窗口内重复触发直接忽略。
   // 用途：卡片连点、ping/查找设备/剪贴板索取这类会真的发网络请求的动作别被连点刷爆。
   // JS→native 同步调用的耗时探针（>100ms 才打 hilog）：
-  // 目的 = 把「主线程被 native 卡住」钉到具体调用上（如 triggerBroadcast / start / setCapabilities）。
+  // 目的 = 把「主线程被 native 卡住」钉到具体调用上（如 refreshDiscovery / start / setCapabilities）。
   private probeNative(name: string, fn: () => void): void {
     const t0: number = Date.now();
     try {
@@ -902,6 +921,8 @@ struct Index {
         return;
       }
       this.status = 'running';
+      // CCR-5：native 起栈后才接受 setAcceptMode/setAutoAcceptSec（未启动时返回 false）
+      this.applyAcceptMode();
     } catch (e) {
       this.status = 'start failed: ' + (e instanceof Error ? e.message : 'unknown');
     }
@@ -934,11 +955,11 @@ struct Index {
   // 触发一次 UDP identity 广播（native 未导出该符号时静默降级，不写屏幕日志）
   private triggerDiscoveryBroadcast(): void {
     try {
-      this.probeNative('triggerBroadcast', (): void => {
-        KcBridge.triggerBroadcast();
+      this.probeNative('refreshDiscovery', (): void => {
+        KcBridge.refreshDiscovery();
       });
     } catch (e) {
-      this.notify.log('triggerBroadcast unavailable: ' + (e instanceof Error ? e.message : 'unknown'));
+      this.notify.log('refreshDiscovery unavailable: ' + (e instanceof Error ? e.message : 'unknown'));
     }
   }
 
@@ -1623,6 +1644,13 @@ struct Index {
       onCancelPayload: (p: PayloadTransfer): void => {
         this.payloadController.cancelPayload(p);
       },
+      // CCR-5：offer 模式待决条目
+      onAcceptOffer: (p: PayloadTransfer): void => {
+        this.payloadController.acceptOffer(p);
+      },
+      onRejectOffer: (p: PayloadTransfer): void => {
+        this.payloadController.rejectOffer(p);
+      },
       onOpenPayload: (tid: number): void => {
         this.payloadController.detailId = tid;
         this.payloadController.detailOpen = true;
@@ -1690,6 +1718,36 @@ struct Index {
       return;
     }
     this.settingsController.setAutoSaveFiles(this.autoSaveFiles);
+  }
+
+  /** CCR-5：文件页侧栏「接收前确认」开关 → 持久化 + 下发 native */
+  onOfferModeChanged(): void {
+    if (!this.settingsLoaded) {
+      return;
+    }
+    this.settingsController.setAcceptSettings(this.offerMode ? 'offer' : 'spool', this.autoAcceptSec);
+    this.applyAcceptMode();
+  }
+
+  /** CCR-5：自动接受超时（秒）变化 → 持久化 + 下发 native */
+  onAutoAcceptSecChanged(): void {
+    if (!this.settingsLoaded) {
+      return;
+    }
+    this.settingsController.setAcceptSettings(this.offerMode ? 'offer' : 'spool', this.autoAcceptSec);
+    this.applyAcceptMode();
+  }
+
+  /** CCR-5：把接收模式/自动接受超时下发给 native（必须在 start() 成功之后；false = 未启动/参数非法） */
+  private applyAcceptMode(): void {
+    const mode: string = this.settingsController.acceptMode === 'offer' ? 'offer' : 'spool';
+    try {
+      const modeOk: boolean = KcBridge.setAcceptMode(mode);
+      const secOk: boolean = KcBridge.setAutoAcceptSec(this.settingsController.autoAcceptSec);
+      this.notify.log(`accept mode=${mode} ok=${modeOk} autoAccept=${this.settingsController.autoAcceptSec}s ok=${secOk}`);
+    } catch (e) {
+      this.notify.log('apply accept mode failed: ' + (e instanceof Error ? e.message : 'unknown'));
+    }
   }
 
   private rememberTabSection(index: number): void {

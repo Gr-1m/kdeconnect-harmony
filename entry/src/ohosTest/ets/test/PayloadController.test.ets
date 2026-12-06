@@ -74,6 +74,15 @@ function transferEvent(tid: number, size: number, state: PayloadState): NetEvent
   return e;
 }
 
+// CCR-5：offer 模式（TransferOffer(11)）事件 —— payloadState="offer"，尚未开始传输
+function offerEvent(tid: number, size: number, name: string): NetEvent {
+  const e: NetEvent = {
+    type: 'payloadTransfer', deviceId: DEV, payloadTransferId: tid, payloadSize: size,
+    payloadDirection: 'receive', payloadState: 'offer' as PayloadState, payloadFileName: name
+  };
+  return e;
+}
+
 export default function payloadControllerTest(): void {
   describe('PayloadControllerInvariantsTest', () => {
 
@@ -245,6 +254,59 @@ export default function payloadControllerTest(): void {
       const c: PayloadController = controller(rec);
       const out: string = c.sanitizeFileName('', 5);
       expect(out.includes('5')).assertTrue();
+    });
+
+    // ---- CCR-5：offer 模式（TransferOffer(11) → accept/reject；超时自动接受由 native 负责） ----
+
+    it('TestPayloadController_offerCreatesPendingEntryWithoutBatch', 0, () => {
+      const rec: Rec = new Rec();
+      const c: PayloadController = controller(rec);
+      c.handlePayloadTransfer(offerEvent(31, 512, 'a.bin'));
+      expect(c.payloads.length).assertEqual(1);
+      expect(c.payloads[0].state).assertEqual('offer');
+      expect(c.payloads[0].fileName).assertEqual('a.bin');
+      expect(c.payloads[0].size).assertEqual(512);
+      expect(c.batches.length).assertEqual(0);   // 未开始接收 ⇒ 不建批（否则 0/N 批头常驻）
+      expect(c.history.length).assertEqual(0);   // 非终态 ⇒ 不进历史
+    });
+
+    it('TestPayloadController_offerThenStartedTransitionsInPlace', 0, () => {
+      const rec: Rec = new Rec();
+      const c: PayloadController = controller(rec);
+      c.handlePayloadTransfer(offerEvent(32, 512, 'b.bin'));
+      c.handlePayloadTransfer(transferEvent(32, 512, 'started'));
+      expect(c.payloads.length).assertEqual(1);
+      expect(c.payloads[0].state).assertEqual('started');
+    });
+
+    it('TestPayloadController_acceptOfferWithoutNativeOfferFailsLoudly', 0, () => {
+      const rec: Rec = new Rec();
+      const c: PayloadController = controller(rec);
+      c.handlePayloadTransfer(offerEvent(33, 512, 'c.bin'));
+      c.acceptOffer(c.payloads[0]);
+      // 无 native offer（未起栈/已超时自动接受）⇒ false：状态不变 + 用户可见提示（不静默）
+      expect(c.payloads[0].state).assertEqual('offer');
+      expect(rec.hasLog('offer accept failed')).assertTrue();
+      expect(rec.toasts.length >= 1).assertTrue();
+    });
+
+    it('TestPayloadController_acceptOfferIgnoresNonOfferState', 0, () => {
+      const rec: Rec = new Rec();
+      const c: PayloadController = controller(rec);
+      c.handlePayloadTransfer(transferEvent(34, 100, 'started'));
+      c.acceptOffer(c.payloads[0]);
+      expect(c.payloads[0].state).assertEqual('started');
+      expect(rec.hasLog('offer accepted')).assertFalse();
+    });
+
+    it('TestPayloadController_rejectOfferLeavesTerminalToNativeEvent', 0, () => {
+      const rec: Rec = new Rec();
+      const c: PayloadController = controller(rec);
+      c.handlePayloadTransfer(offerEvent(35, 512, 'd.bin'));
+      c.rejectOffer(c.payloads[0]);
+      // 状态由 native 的 TransferDone(cancelled) 收口；本地只发请求 + 记日志
+      expect(c.payloads[0].state).assertEqual('offer');
+      expect(rec.hasLog('offer rejected')).assertTrue();
     });
   });
     // ---- P0-A3 排序/竞态保护（事件回调 async 不 await ⇒ 迟到事件不得改终态） ----
