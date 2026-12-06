@@ -695,20 +695,15 @@ fn emit_offer_state(shared: &Shared, offer: &Offer, state: &str, error_code: i32
 
 /// 接受待决要约（= `acceptTransfer(transferId, destPath)`）；`dest_path` 非空则收完自动落盘。
 pub fn accept_offer(shared: &Arc<Shared>, id: u64, dest_path: &str) -> bool {
+    if !dest_path.is_empty() && dest_path.contains("..") {
+        // 与 spool 模式 `settle` 一致：非法路径只返回 false，**不消耗要约**
+        // （调用方可换路径重试；未决要约到时仍按 setAutoAcceptSec 自动接受）。
+        loge!("payload offer accept: invalid destPath '{dest_path}' (id={id})");
+        return false;
+    }
     let Some(offer) = shared.offers.lock().ok().and_then(|mut o| o.remove(&id)) else {
         return false;
     };
-    if !dest_path.is_empty() && dest_path.contains("..") {
-        loge!("payload offer accept: invalid destPath '{dest_path}' (id={id})");
-        emit_offer_state(
-            shared,
-            &offer,
-            "cancelled",
-            code::USER_CANCELLED,
-            "invalid dest path",
-        );
-        return false;
-    }
     let started = start_receive_impl(
         shared,
         ReceiveSpec {
@@ -1152,9 +1147,20 @@ pub fn tick(shared: &Arc<Shared>, now: Instant) {
             let finished_at = job.finished_at.lock().ok().and_then(|at| *at);
             if let Some(at) = finished_at {
                 let age = now.duration_since(at).as_millis();
-                if job.send && age >= u128::from(crate::types::PAYLOAD_JOB_REAP_MS) {
-                    reap.push(job.id);
-                } else if !job.send && age >= u128::from(PAYLOAD_RECEIVE_KEEP_MS) {
+                // 只有「收完但未处置」的接收任务要保留 spool 等取件；发送任务与失败/取消的接收任务
+                // 已发过终态（spool 已清），短延迟后静默回收——否则 24h 后补发的 code 7 会把
+                // ArkTS 行的失败原因（如 code 5 落盘失败）改写成「未取件」。
+                let awaiting_pickup = !job.send
+                    && job
+                        .state
+                        .lock()
+                        .map(|s| s.name == "finished")
+                        .unwrap_or(false);
+                if !awaiting_pickup {
+                    if age >= u128::from(crate::types::PAYLOAD_JOB_REAP_MS) {
+                        reap.push(job.id);
+                    }
+                } else if age >= u128::from(PAYLOAD_RECEIVE_KEEP_MS) {
                     // 契约 v0.2 code 7：对端超时未取件（spool 自动回收）。
                     // 任务已 finished，不能再走 finish()（幂等早返回），此处直接补一条 failed 事件，
                     // ArkTS 据此把条目显示为「未取件」。
@@ -1228,6 +1234,7 @@ pub fn file_name_of(body_json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::PAYLOAD_JOB_REAP_MS;
 
     #[test]
     fn first_progress_event_is_emitted_immediately() {
@@ -1250,5 +1257,207 @@ mod tests {
         let (listener, port) = bind_payload_listener().unwrap();
         assert!((PAYLOAD_PORT_MIN..=TCP_PORT_MAX).contains(&port));
         drop(listener);
+    }
+
+    fn test_shared(tag: &str) -> Arc<Shared> {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let dir = std::env::temp_dir().join(format!("kdc-payload-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(&dir);
+        let pair = crate::cert_gen::generate_self_signed_ec(ID, 10).expect("cert");
+        let tls = tls::build_context(&pair.cert_pem, &pair.key_pem).expect("tls ctx");
+        let config = crate::types::NetConfig {
+            device_id: ID.to_owned(),
+            device_name: "payload-test".to_owned(),
+            device_type: "phone".to_owned(),
+            spool_dir: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        Shared::new(config, tls, 0)
+    }
+
+    fn insert_job(shared: &Shared, job: &Arc<PayloadJob>) {
+        shared.jobs.lock().unwrap().insert(job.id, job.clone());
+    }
+
+    fn job_state(job: &PayloadJob) -> (String, i32) {
+        let s = job.state.lock().unwrap();
+        (s.name.clone(), s.code)
+    }
+
+    #[test]
+    fn failed_receive_is_reaped_without_peer_unfetched_rewrite() {
+        // 落盘失败（code 5）的接收任务不得在 24h 后被补发 code 7 改写成「未取件」。
+        let shared = test_shared("reap-failed");
+        let job = Arc::new(PayloadJob::new(
+            41,
+            "d".repeat(32),
+            "x.bin".to_owned(),
+            false,
+            1,
+        ));
+        insert_job(&shared, &job);
+        job.finish(&shared, "failed", code::DISK_FAILED, "disk");
+
+        let at = job.finished_at.lock().unwrap().expect("finished_at");
+        tick(
+            &shared,
+            at + Duration::from_millis(PAYLOAD_RECEIVE_KEEP_MS + 1),
+        );
+        assert!(
+            !shared.jobs.lock().unwrap().contains_key(&41),
+            "失败任务应被回收"
+        );
+        assert_eq!(job_state(&job), ("failed".to_owned(), code::DISK_FAILED));
+    }
+
+    #[test]
+    fn failed_receive_is_reaped_after_short_delay() {
+        let shared = test_shared("reap-short");
+        let job = Arc::new(PayloadJob::new(
+            42,
+            "d".repeat(32),
+            "x.bin".to_owned(),
+            false,
+            1,
+        ));
+        insert_job(&shared, &job);
+        job.finish(&shared, "cancelled", code::USER_CANCELLED, "user");
+
+        let at = job.finished_at.lock().unwrap().expect("finished_at");
+        tick(&shared, at + Duration::from_millis(PAYLOAD_JOB_REAP_MS + 1));
+        assert!(
+            !shared.jobs.lock().unwrap().contains_key(&42),
+            "取消的接收任务不应占用 jobs 表 24h"
+        );
+    }
+
+    #[test]
+    fn finished_receive_waits_for_pickup_then_expires_with_code_7() {
+        let shared = test_shared("reap-pickup");
+        let spool =
+            std::env::temp_dir().join(format!("kdc-payload-{}-pickup.bin", std::process::id()));
+        fs::write(&spool, b"x").unwrap();
+        let job = Arc::new(PayloadJob::new(
+            43,
+            "d".repeat(32),
+            "x.bin".to_owned(),
+            false,
+            1,
+        ));
+        *job.spool_path.lock().unwrap() = spool.to_string_lossy().to_string();
+        insert_job(&shared, &job);
+        job.finish(&shared, "finished", 0, "");
+
+        let at = job.finished_at.lock().unwrap().expect("finished_at");
+        tick(&shared, at + Duration::from_millis(PAYLOAD_JOB_REAP_MS + 1));
+        assert!(
+            shared.jobs.lock().unwrap().contains_key(&43),
+            "待取件任务应保留"
+        );
+        assert!(spool.exists());
+
+        tick(
+            &shared,
+            at + Duration::from_millis(PAYLOAD_RECEIVE_KEEP_MS + 1),
+        );
+        assert!(!shared.jobs.lock().unwrap().contains_key(&43));
+        assert!(!spool.exists(), "超时未取件应清 spool");
+        assert_eq!(job_state(&job), ("failed".to_owned(), code::PEER_UNFETCHED));
+    }
+
+    #[test]
+    fn settle_reject_removes_finished_spool_and_is_not_retryable() {
+        // spool 模式 rejectTransfer(= discardPayload)：删 spool 并移除任务；重复调用 false。
+        let shared = test_shared("settle-reject");
+        let spool =
+            std::env::temp_dir().join(format!("kdc-payload-{}-reject.bin", std::process::id()));
+        fs::write(&spool, b"y").unwrap();
+        let job = Arc::new(PayloadJob::new(
+            61,
+            "d".repeat(32),
+            "r.bin".to_owned(),
+            false,
+            1,
+        ));
+        *job.spool_path.lock().unwrap() = spool.to_string_lossy().to_string();
+        insert_job(&shared, &job);
+        job.finish(&shared, "finished", 0, "");
+
+        assert!(settle(&shared, 61, "", false), "reject 应成功");
+        assert!(!spool.exists(), "reject 必须清 spool");
+        assert!(!shared.jobs.lock().unwrap().contains_key(&61));
+        assert!(!settle(&shared, 61, "", false), "重复 reject 应返回 false");
+    }
+
+    #[test]
+    fn settle_accept_unwritable_dest_fails_and_keeps_spool_for_retry() {
+        // 不可写目标路径：settle 返回 false，spool 与任务保留，换路径可重试。
+        let shared = test_shared("settle-unwritable");
+        let spool =
+            std::env::temp_dir().join(format!("kdc-payload-{}-unwritable.bin", std::process::id()));
+        fs::write(&spool, b"z").unwrap();
+        let job = Arc::new(PayloadJob::new(
+            62,
+            "d".repeat(32),
+            "u.bin".to_owned(),
+            false,
+            1,
+        ));
+        *job.spool_path.lock().unwrap() = spool.to_string_lossy().to_string();
+        insert_job(&shared, &job);
+        job.finish(&shared, "finished", 0, "");
+
+        let bad = spool.parent().unwrap().join("no-such-dir").join("x.bin");
+        assert!(
+            !settle(&shared, 62, &bad.to_string_lossy(), true),
+            "不可写目标应返回 false"
+        );
+        assert!(spool.exists(), "失败后 spool 必须保留（可换路径重试）");
+        assert!(
+            shared.jobs.lock().unwrap().contains_key(&62),
+            "失败不得移除任务"
+        );
+
+        let good =
+            std::env::temp_dir().join(format!("kdc-payload-{}-retry.bin", std::process::id()));
+        let _ = fs::remove_file(&good);
+        assert!(
+            settle(&shared, 62, &good.to_string_lossy(), true),
+            "换可写路径应成功"
+        );
+        assert_eq!(fs::read(&good).unwrap(), b"z");
+        assert!(!spool.exists());
+        let _ = fs::remove_file(&good);
+    }
+
+    fn pending_offer(shared: &Shared, id: u64) {
+        let offer = Offer {
+            id,
+            device_id: "d".repeat(32),
+            host: "127.0.0.1".to_owned(),
+            port: 1739,
+            payload_size: 1,
+            file_name: "o.bin".to_owned(),
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        shared.offers.lock().unwrap().insert(id, offer);
+    }
+
+    #[test]
+    fn invalid_dest_keeps_offer_pending() {
+        let shared = test_shared("offer-dest");
+        pending_offer(&shared, 51);
+        assert!(
+            !settle(&shared, 51, "/tmp/../etc/x", true),
+            "含 .. 的路径应拒绝"
+        );
+        assert!(
+            shared.offers.lock().unwrap().contains_key(&51),
+            "非法路径不得消耗要约（可换路径重试）"
+        );
+        assert!(settle(&shared, 51, "", false), "仍可拒绝");
+        assert!(!shared.offers.lock().unwrap().contains_key(&51));
+        assert!(!settle(&shared, 51, "", false), "重复拒绝应返回 false");
     }
 }

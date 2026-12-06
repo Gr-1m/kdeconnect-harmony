@@ -649,4 +649,69 @@ mod tests {
         let second_port = second.local_addr().unwrap().port();
         assert_ne!(first_port, second_port);
     }
+
+    /// 不绑端口的 `Stack` 外壳（只测纯内存设置器）。
+    fn idle_stack(tag: &str) -> (Arc<Shared>, Stack) {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let dir = std::env::temp_dir().join(format!("kdc-stack-{}-{tag}", std::process::id()));
+        let pair = crate::cert_gen::generate_self_signed_ec(ID, 10).expect("cert");
+        let tls = crate::tls::build_context(&pair.cert_pem, &pair.key_pem).expect("tls ctx");
+        let config = crate::types::NetConfig {
+            device_id: ID.to_owned(),
+            device_name: "stack-test".to_owned(),
+            device_type: "phone".to_owned(),
+            spool_dir: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let shared = Shared::new(config, tls, 0);
+        (
+            shared.clone(),
+            Stack {
+                shared,
+                threads: Mutex::new(Vec::new()),
+            },
+        )
+    }
+
+    #[test]
+    fn accept_mode_and_auto_accept_sec_contract() {
+        let (shared, stack) = idle_stack("modes");
+
+        // setAcceptMode：未知模式 false 且不改当前值（默认 spool）。
+        assert_eq!(
+            shared.accept_mode.load(Ordering::Relaxed),
+            payload::ACCEPT_MODE_SPOOL
+        );
+        assert!(!stack.set_accept_mode("bogus"));
+        assert_eq!(
+            shared.accept_mode.load(Ordering::Relaxed),
+            payload::ACCEPT_MODE_SPOOL
+        );
+        assert!(stack.set_accept_mode("offer"));
+        assert_eq!(
+            shared.accept_mode.load(Ordering::Relaxed),
+            payload::ACCEPT_MODE_OFFER
+        );
+        assert!(stack.set_accept_mode("spool"));
+        assert_eq!(
+            shared.accept_mode.load(Ordering::Relaxed),
+            payload::ACCEPT_MODE_SPOOL
+        );
+
+        // setAutoAcceptSec：负值非法 false（不改当前值）；0 / 超上限夹取到 1 / 3600。
+        assert!(!stack.set_auto_accept_sec(-1), "负值应非法");
+        assert_eq!(
+            shared.auto_accept_sec.load(Ordering::Relaxed),
+            payload::DEFAULT_AUTO_ACCEPT_SEC
+        );
+        assert!(stack.set_auto_accept_sec(0));
+        assert_eq!(shared.auto_accept_sec.load(Ordering::Relaxed), 1);
+        assert!(stack.set_auto_accept_sec(99_999));
+        assert_eq!(
+            shared.auto_accept_sec.load(Ordering::Relaxed),
+            payload::MAX_AUTO_ACCEPT_SEC
+        );
+        assert!(stack.set_auto_accept_sec(60));
+        assert_eq!(shared.auto_accept_sec.load(Ordering::Relaxed), 60);
+    }
 }

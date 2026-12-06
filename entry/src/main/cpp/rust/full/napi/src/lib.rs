@@ -458,3 +458,20 @@ pub fn set_device_name(name: String) -> bool {
         None => not_started("setDeviceName"),
     }
 }
+
+#[cfg(test)]
+mod not_started_tests {
+    use super::*;
+
+    /// MSG284：未启动时这些入口必须返回 false 且不 panic（契约：false = 未启动/参数非法）。
+    #[test]
+    fn payload_controls_return_false_before_start() {
+        assert!(!keep_payload(1, "/tmp/kdc-unstarted.bin".to_owned()));
+        assert!(!discard_payload(1));
+        assert!(!set_accept_mode("offer".to_owned()));
+        assert!(!set_auto_accept_sec(10));
+        // 非法 transferId 在任何状态下都直接 false。
+        assert!(!keep_payload(0, "/tmp/kdc-unstarted.bin".to_owned()));
+        assert!(!discard_payload(-3));
+    }
+}

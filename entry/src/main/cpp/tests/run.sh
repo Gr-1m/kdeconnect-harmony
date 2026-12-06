@@ -4,7 +4,7 @@
 # native host 回归门禁（全 Rust 栈，2026-11-07 起）。
 #
 # - `kdc_native`：核心协议/TLS/发现/payload 单元测试 + 两套栈真实互联 E2E；
-# - `kdeconnect_napi`：只做 `cargo check`（cdylib 的 NAPI 符号在宿主机不可链接）；
+# - `kdeconnect_napi`：`cargo check` + `dyn-symbols` 宿主单测（未启动边界；cdylib 符号宿主不可链接）；
 # - 装配契约完整性：沿用原门禁（读 ArkTS，但作为 native 门禁的强制收尾）。
 #
 # 不再依赖 gcc/make/BearSSL；只需要 Rust 工具链（cargo）。
@@ -29,6 +29,10 @@ fi
 
 echo "== cargo check -p kdeconnect_napi =="
 cargo check -p kdeconnect_napi --manifest-path "$MANIFEST"
+
+# 未启动边界（MSG284）：cdylib 在宿主不可链接，用 napi-ohos/dyn-symbols 让测试二进制可跑。
+echo "== cargo test -p kdeconnect_napi（dyn-symbols 宿主）=="
+cargo test -p kdeconnect_napi --manifest-path "$MANIFEST" --features napi-ohos/dyn-symbols
 
 # —— 格式/lint 门禁（MSG250 P0-3；对齐参考库 kc-* 的 check.sh 思路）——
 # 组件缺失即门禁失败（不得静默跳过）。
