@@ -762,6 +762,19 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
                         state.peer_cert_pem =
                             crate::cert_ext::cert_pem_from_der(&state.peer_cert_der);
                     }
+                    // 出站（client）方向：TLS 完成时对端 deviceId 仍为空（identity 在 TLS 之后才到），
+                    // Connected 只能在此首次已知时补发；与 TLS 完成点（要求 deviceId 非空）互斥，
+                    // 不会双发。缺了它 ⇒ 手动连接后 ArkTS 收不到 connected ⇒ 设备列表永远为空
+                    //（2026-12-06 实测：桌面 reachable 但应用侧 connectedDevices 空）。
+                    if !state.connected_notified {
+                        state.connected_notified = true;
+                        shared.emit_connected(
+                            &state,
+                            handle.is_incoming,
+                            &handle.host,
+                            handle.port,
+                        );
+                    }
                 }
                 shared.remember_peer_cert(&info.device_id, {
                     let state = handle.state.lock().map_err(|_| ())?;
