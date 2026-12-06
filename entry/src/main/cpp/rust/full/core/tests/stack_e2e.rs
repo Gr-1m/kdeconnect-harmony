@@ -743,7 +743,7 @@ fn unpaired_non_pair_packet_is_rejected() {
             .wait(Duration::from_secs(1), |e| {
                 e.event_type == EventType::PacketReceived
                     && e.device_id == raw_id
-                    && e.packet.contains("kdeconnect.ping")
+                    && e.packet.contains("\"type\":\"kdeconnect.ping\"")
             })
             .is_none(),
         "未配对包不得静默路由到插件"
@@ -756,6 +756,177 @@ fn unpaired_non_pair_packet_is_rejected() {
             .is_some(),
         "未配对违规包必须断链"
     );
+    b.stop();
+}
+
+/// 2026-12-06 实测回归：未配对设备**发出**非 pair 包 ⇒ KDE 桌面 `Device::privateReceivedPacket`
+/// 会 `unpair()` 并回 `pair:false`（实测 8 个插件包 → 8 次解除配对）。本侧发送门禁必须拒绝。
+#[test]
+fn unpaired_stack_blocks_non_pair_send() {
+    let events = Events::new();
+    let a = Stack::start(config(
+        'j',
+        "send-guard-a",
+        18140,
+        19240,
+        "/tmp/kdc-rust-e2e-guard-a",
+    ))
+    .expect("start a");
+    let b = Stack::start(config(
+        'k',
+        "send-guard-b",
+        18141,
+        19241,
+        "/tmp/kdc-rust-e2e-guard-b",
+    ))
+    .expect("start b");
+    let a_id = device_id('j');
+    let b_id = device_id('k');
+    assert!(a.connect_to_peer("127.0.0.1".to_owned(), b.bound_tcp_port()));
+    assert!(
+        events
+            .wait(Duration::from_secs(10), |e| {
+                e.event_type == EventType::Connected && e.device_id == b_id
+            })
+            .is_some(),
+        "A 应连上 B"
+    );
+
+    assert!(
+        !a.send_packet(
+            &b_id,
+            "{\"id\":9,\"type\":\"kdeconnect.ping\",\"body\":{}}\n"
+        ),
+        "未配对发 ping 必须被本侧拒绝"
+    );
+    assert!(
+        a.send_packet(
+            &b_id,
+            "{\"id\":10,\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":false}}\n"
+        ),
+        "pair 帧必须放行"
+    );
+    assert!(
+        events
+            .wait(Duration::from_secs(5), |e| {
+                e.event_type == EventType::PacketReceived
+                    && e.device_id == a_id
+                    && e.packet.contains("\"type\":\"kdeconnect.pair\"")
+            })
+            .is_some(),
+        "pair 帧应到达对端"
+    );
+    assert!(
+        events
+            .wait(Duration::from_millis(500), |e| {
+                e.event_type == EventType::PacketReceived
+                    && e.device_id == a_id
+                    && e.packet.contains("\"type\":\"kdeconnect.ping\"")
+            })
+            .is_none(),
+        "被拒绝的 ping 不得到达对端"
+    );
+    a.stop();
+    b.stop();
+}
+
+/// 配对接受的信任必须**原子化**：对端在确认帧后立刻发插件包，不得撞「未配对」门禁（E202）；
+/// 收到 `pair:false` 必须立刻清本侧信任（否则对端反复 unpair，实测 8 连）。
+#[test]
+fn pair_acceptance_trusts_atomically_and_unpair_clears() {
+    let events = Events::new();
+    let a = Stack::start(config(
+        'i',
+        "pair-sync-a",
+        18142,
+        19242,
+        "/tmp/kdc-rust-e2e-pairsync-a",
+    ))
+    .expect("start a");
+    let b = Stack::start(config(
+        'l',
+        "pair-sync-b",
+        18143,
+        19243,
+        "/tmp/kdc-rust-e2e-pairsync-b",
+    ))
+    .expect("start b");
+    let a_id = device_id('i');
+    let b_id = device_id('l');
+    assert!(a.connect_to_peer("127.0.0.1".to_owned(), b.bound_tcp_port()));
+    assert!(
+        events
+            .wait(Duration::from_secs(10), |e| {
+                e.event_type == EventType::Connected && e.device_id == b_id
+            })
+            .is_some(),
+        "A 应连上 B"
+    );
+
+    assert!(a.request_pair(&b_id, 1_700_000_000), "发起配对应成功");
+    assert!(b.accept_pair(&a_id), "B 接受配对应成功");
+    // 接受方在 accept 当刻即信任对端：紧接着发的插件包必须放行。
+    assert!(
+        b.send_packet(
+            &a_id,
+            "{\"id\":2,\"type\":\"kdeconnect.battery\",\"body\":{}}\n"
+        ),
+        "接受方应已信任对端"
+    );
+    // 真实竞态：接受帧之后**紧接**插件包（同一连接顺序）⇒ 请求方必须先处理接受并信任，再放行插件包。
+    assert!(
+        events
+            .wait(Duration::from_secs(5), |e| {
+                e.event_type == EventType::PacketReceived
+                    && e.device_id == b_id
+                    && e.packet.contains("\"type\":\"kdeconnect.battery\"")
+            })
+            .is_some(),
+        "插件包应到达（不得被未配对门禁误杀）"
+    );
+    // 请求方此时已因接受帧而信任（此前被发送门禁拦住）。
+    assert!(
+        a.send_packet(
+            &b_id,
+            "{\"id\":3,\"type\":\"kdeconnect.ping\",\"body\":{}}\n"
+        ),
+        "请求方收到接受后应立即信任"
+    );
+    assert!(
+        events
+            .wait(Duration::from_millis(300), |e| {
+                e.event_type == EventType::Error
+                    && e.error_code == kdc_native::errors::PROTOCOL_VIOLATION
+                    && (e.device_id == a_id || e.device_id == b_id)
+            })
+            .is_none(),
+        "配对完成后不得因插件包报未配对违规"
+    );
+
+    // 对端解除配对 ⇒ 本侧信任立即失效（后续发送被门禁拒绝）。
+    assert!(a.unpair(&b_id));
+    assert!(
+        events
+            .wait(Duration::from_secs(5), |e| {
+                e.event_type == EventType::PacketReceived
+                    && e.device_id == a_id
+                    && e.packet.contains("\"pair\":false")
+            })
+            .is_some(),
+        "B 应收到 pair:false"
+    );
+    assert!(
+        !b.send_packet(
+            &a_id,
+            "{\"id\":4,\"type\":\"kdeconnect.ping\",\"body\":{}}\n"
+        ),
+        "收到 pair:false 后必须不再信任对端"
+    );
+    assert!(!a.send_packet(
+        &b_id,
+        "{\"id\":5,\"type\":\"kdeconnect.ping\",\"body\":{}}\n"
+    ));
+    a.stop();
     b.stop();
 }
 

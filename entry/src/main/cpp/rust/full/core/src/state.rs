@@ -7,7 +7,7 @@
 //! - 共享状态只在这一个 `Shared` 里，锁临界区只做内存操作（不做文件/网络 I/O）；
 //! - 事件出口 [`Shared::emit_event`] 是唯一派发点（NAPI 层保证线程安全）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
@@ -80,6 +80,8 @@ pub struct Shared {
     pub trusted: Mutex<HashMap<String, String>>,
     /// deviceId → 对端叶证书 PEM（掉线后保留，供验证码/详情查询）。
     pub peer_certs: Mutex<HashMap<String, String>>,
+    /// 本侧已发出配对请求、等待对端接受（仅这些设备收到无 timestamp 的 `pair:true` 才自动信任）。
+    pub pair_pending: Mutex<HashSet<String>>,
     pub conns: Mutex<HashMap<u64, Arc<ConnHandle>>>,
     /// deviceId → 当前最新连接 id（加密态/握手态均可）。
     pub device_conn: Mutex<HashMap<String, u64>>,
@@ -120,6 +122,7 @@ impl Shared {
             caps_out: Mutex::new(vec!["kdeconnect.ping".to_owned()]),
             trusted: Mutex::new(HashMap::new()),
             peer_certs: Mutex::new(HashMap::new()),
+            pair_pending: Mutex::new(HashSet::new()),
             conns: Mutex::new(HashMap::new()),
             device_conn: Mutex::new(HashMap::new()),
             last_discovered: Mutex::new(HashMap::new()),
@@ -369,6 +372,7 @@ impl Shared {
             })
             .unwrap_or(false);
         if !still_alive {
+            self.clear_pair_pending(&device_id);
             // 栈停止（shutdown）时不派发 Disconnected：与旧 C++ `stop()` 语义一致，
             // 避免 ArkTS 在主动 stop 后收到一批「设备断开」；payload 也无需逐个判失败。
             if !self.shutdown.load(Ordering::SeqCst) {
@@ -521,6 +525,39 @@ impl Shared {
 
     pub fn trusted_cert(&self, device_id: &str) -> Option<String> {
         self.trusted.lock().ok()?.get(device_id).cloned()
+    }
+
+    /// 记录「本侧已请求配对」，供收到无 timestamp 的接受帧时校验（防未请求就被授信）。
+    pub fn mark_pair_pending(&self, device_id: &str) {
+        if device_id.is_empty() {
+            return;
+        }
+        if let Ok(mut set) = self.pair_pending.lock() {
+            set.insert(device_id.to_owned());
+        }
+    }
+
+    pub fn clear_pair_pending(&self, device_id: &str) {
+        if let Ok(mut set) = self.pair_pending.lock() {
+            set.remove(device_id);
+        }
+    }
+
+    pub fn take_pair_pending(&self, device_id: &str) -> bool {
+        self.pair_pending
+            .lock()
+            .map(|mut set| set.remove(device_id))
+            .unwrap_or(false)
+    }
+
+    /// 把当前链路的对端证书写成本侧信任（配对接受的原子化，消除「接受帧之后插件包先到」竞态）。
+    pub fn trust_peer_cert(&self, device_id: &str) -> bool {
+        let pem = self.peer_cert_pem(device_id);
+        if device_id.is_empty() || pem.is_empty() {
+            return false;
+        }
+        self.set_trusted(device_id, &pem);
+        true
     }
 
     pub fn set_trusted(&self, device_id: &str, pem: &str) {

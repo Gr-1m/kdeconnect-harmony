@@ -1431,6 +1431,84 @@ mod tests {
         let _ = fs::remove_file(&good);
     }
 
+    #[test]
+    fn cancel_pending_offer_equals_reject() {
+        // 契约 Index.d.ts：cancelPayload 对未决 offer 等价 rejectTransfer（cancelled + code 6，要约消失）。
+        static SINK_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seen: Arc<Mutex<Vec<(i32, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        crate::events::set_kind_callback(Some(Arc::new(move |kind: i32, json: String| {
+            if let Ok(mut g) = sink.lock() {
+                g.push((kind, json));
+            }
+        })));
+
+        let shared = test_shared("cancel-offer");
+        pending_offer(&shared, 71);
+        cancel(&shared, 71);
+        crate::events::set_kind_callback(None);
+
+        assert!(
+            !shared.offers.lock().unwrap().contains_key(&71),
+            "cancel 未决 offer 应移除要约"
+        );
+        let hit = seen.lock().unwrap().iter().any(|(kind, json)| {
+            *kind == 13
+                && json.contains("\"payloadTransferId\":71")
+                && json.contains("\"payloadState\":\"cancelled\"")
+                && json.contains("\"errorCode\":6")
+        });
+        assert!(
+            hit,
+            "cancel 未决 offer 必须与 reject 同语义（cancelled + code 6）"
+        );
+        cancel(&shared, 71); // 重复取消 / 未知 id 应为无害 no-op
+    }
+
+    #[test]
+    fn device_down_cancels_only_that_devices_offers_and_jobs() {
+        // 断链清理：该设备的未决 offer 与未完成任务必须失败（code 3 INTERRUPTED），其他设备不受影响。
+        let shared = test_shared("device-down");
+        let d1 = "d".repeat(32);
+        let d2 = "e".repeat(32);
+        pending_offer(&shared, 81); // device_id = d1
+
+        let j1 = Arc::new(PayloadJob::new(
+            82,
+            d1.clone(),
+            "a.bin".to_owned(),
+            false,
+            1,
+        ));
+        let j2 = Arc::new(PayloadJob::new(
+            83,
+            d2.clone(),
+            "b.bin".to_owned(),
+            false,
+            1,
+        ));
+        insert_job(&shared, &j1);
+        insert_job(&shared, &j2);
+
+        on_device_down(&shared, &d1);
+
+        assert!(
+            !shared.offers.lock().unwrap().contains_key(&81),
+            "该设备的待决 offer 应被清理"
+        );
+        assert_eq!(
+            job_state(&j1),
+            ("failed".to_owned(), code::INTERRUPTED),
+            "该设备未完成的任务应失败为 code 3"
+        );
+        assert!(j1.finished.load(Ordering::SeqCst), "finish 必须置位");
+        assert!(
+            !j2.finished.load(Ordering::SeqCst) && shared.jobs.lock().unwrap().contains_key(&83),
+            "其他设备的任务不得被误伤"
+        );
+    }
+
     fn pending_offer(shared: &Shared, id: u64) {
         let offer = Offer {
             id,

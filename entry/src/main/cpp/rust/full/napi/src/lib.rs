@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use napi_derive_ohos::napi;
-use napi_ohos::bindgen_prelude::{Error, Function, Result, Status, Unknown};
+use napi_ohos::bindgen_prelude::{Error, FnArgs, Function, Result, Status, Unknown};
 use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
@@ -136,7 +136,11 @@ impl From<NetEvent> for NetEventJs {
 type EventTsfn = ThreadsafeFunction<NetEventJs, Unknown<'static>, NetEventJs, Status, false>;
 
 /// `setOnEvent(kind, eventJson)` 的 kind 通道 TSFN（两个实参）。
-type KindTsfn = ThreadsafeFunction<(u32, String), Unknown<'static>, (u32, String), Status, false>;
+// ⚠️ `CallJsBackArgs` 必须是 `FnArgs<..>`：napi-ohos 对裸元组走 blanket 实现（整个元组作为**一个** JS 参数，
+// 即 Array），只有 `FnArgs<(u32, String)>` 才展开成两个实参（`cb(kind, json)`）。
+// 2026-12-06 真机实测：裸元组导致 ArkTS 收到 `kind = [15, json]`，B-1 解码全部丢弃（连接成功但 UI 超时）。
+type KindTsfn =
+    ThreadsafeFunction<(u32, String), Unknown<'static>, FnArgs<(u32, String)>, Status, false>;
 
 /// 启动前回灌的 capabilities（incoming, outgoing）。
 type PendingCaps = LazyLock<Mutex<Option<(Vec<String>, Vec<String>)>>>;
@@ -194,7 +198,7 @@ pub fn set_on_event(callback: Function<'static>) -> Result<()> {
     let tsfn: KindTsfn = callback
         .build_threadsafe_function::<(u32, String)>()
         .callee_handled::<false>()
-        .build_callback(|ctx: ThreadsafeCallContext<(u32, String)>| Ok(ctx.value))
+        .build_callback(|ctx: ThreadsafeCallContext<(u32, String)>| Ok(ctx.value.into()))
         .map_err(|e| Error::new(Status::GenericFailure, format!("create kind tsfn: {e}")))?;
     *bridge = Some(tsfn);
     events::set_kind_callback(Some(std::sync::Arc::new(|kind: i32, json: String| {

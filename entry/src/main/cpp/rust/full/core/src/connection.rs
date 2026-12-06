@@ -858,6 +858,27 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
     let mut transfer_id = 0u64;
     let device_id = handle.device_id().unwrap_or_default();
 
+    // 配对帧的信任状态机（与 KDE 桌面 `PairingHandler` 对等，消除两处竞态）：
+    // - `pair:false` ⇒ 对端解除配对：立即清本侧信任（否则后续插件包继续发，对端反复 unpair）；
+    // - `pair:true` 且**无 timestamp** ⇒ 对端接受本侧请求：仅在确有挂起请求时信任该链路证书
+    //   （对端紧接着就会发插件包，若等 ArkTS 异步回填信任会被未配对门禁误杀——2026-12-06 实测 E202）。
+    if parsed.r#type == "kdeconnect.pair" && !device_id.is_empty() {
+        if let Ok(serde_json::Value::Object(body)) =
+            serde_json::from_str::<serde_json::Value>(&parsed.body)
+        {
+            match body.get("pair").and_then(serde_json::Value::as_bool) {
+                Some(false) => {
+                    shared.remove_trusted(&device_id);
+                    shared.clear_pair_pending(&device_id);
+                }
+                Some(true) if !body.contains_key("timestamp") => {
+                    trust_if_pair_pending(shared, &device_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
     // P0-1（MSG262）：**未配对设备只放行 identity / pair**，其余包一律丢弃 + 断链，
     // 绝不静默路由到插件（AGENTS.md：未配对设备只收 `kdeconnect.pair`，其余丢弃并 unpair）。
     if !device_id.is_empty()
@@ -936,6 +957,13 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
         ..Default::default()
     });
     Ok(())
+}
+
+/// 接受帧（`pair:true` 无 timestamp）只在「确有挂起请求」时授信（防未请求即被授信）。
+fn trust_if_pair_pending(shared: &Shared, device_id: &str) {
+    if shared.take_pair_pending(device_id) {
+        shared.trust_peer_cert(device_id);
+    }
 }
 
 /// 监听线程调用：登记并启动一条入向连接。

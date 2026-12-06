@@ -25,7 +25,7 @@ use crate::types::{
     DISCOVERY_BROADCAST_WHILE_LINKED, DISCOVERY_LONG_INTERVAL_MS, DISCOVERY_TIMEOUT_MS,
     LISTEN_BACKLOG, LOOP_TICK_MS, MAX_UNPAIRED_CONNECTIONS, TCP_PORT_MAX, TCP_PORT_MIN, UDP_PORT,
 };
-use crate::{loge, logi};
+use crate::{loge, logi, logw};
 
 pub struct Stack {
     pub shared: Arc<Shared>,
@@ -167,16 +167,27 @@ impl Stack {
                 .map(|d| d.as_secs())
                 .unwrap_or(0)
         };
-        self.send_packet(device_id, &Self::pair_frame(true, Some(ts)))
+        let sent = self.send_packet(device_id, &Self::pair_frame(true, Some(ts)));
+        if sent {
+            self.shared.mark_pair_pending(device_id);
+        }
+        sent
     }
 
     /// 接受配对：`{"pair":true}`（schema：timestamp 仅发起时必需）。
     pub fn accept_pair(&self, device_id: &str) -> bool {
-        self.send_packet(device_id, &Self::pair_frame(true, None))
+        let sent = self.send_packet(device_id, &Self::pair_frame(true, None));
+        if sent {
+            // 用户已确认对端请求：立即在 native 信任（对端随后发来的插件包不再撞未配对门禁）。
+            self.shared.trust_peer_cert(device_id);
+            self.shared.clear_pair_pending(device_id);
+        }
+        sent
     }
 
     /// 拒绝配对：`{"pair":false}`。
     pub fn reject_pair(&self, device_id: &str) -> bool {
+        self.shared.clear_pair_pending(device_id);
         self.send_packet(device_id, &Self::pair_frame(false, None))
     }
 
@@ -203,6 +214,21 @@ impl Stack {
     }
 
     pub fn send_packet(&self, device_id: &str, packet_json: &str) -> bool {
+        // 协议门禁（与 KDE 桌面 `Device::privateReceivedPacket` 对等）：未配对设备只允许 `kdeconnect.pair`。
+        // 对端对未配对设备收到任何非 pair 包会执行 `unpair()` 并回 `pair:false`
+        // （2026-12-06 实测：连上桌面后 ArkTS 立即发 8 个插件包 ⇒ 桌面回 8 次 unpair，表现为「连上即被解除配对」）。
+        if self.shared.trusted_cert(device_id).is_none() {
+            let is_pair = crate::packet::parse_packet(packet_json.trim_end_matches('\n'))
+                .map(|p| p.r#type == "kdeconnect.pair")
+                .unwrap_or(false);
+            if !is_pair {
+                logw!(
+                    "send_packet blocked: peer {} unpaired (only kdeconnect.pair allowed)",
+                    if device_id.is_empty() { "?" } else { device_id }
+                );
+                return false;
+            }
+        }
         self.shared.send_to_device(device_id, packet_json)
     }
 
