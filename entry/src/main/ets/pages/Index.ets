@@ -605,8 +605,12 @@ struct Index {
     };
     this.deviceController.connectToPeer = (host: string, port: number): void => {
       try {
+        this.notify.log(`manual connect -> ${host}:${port}`);
         KcBridge.connectToPeer(host, port);
       } catch (e) {
+        const msg: string = e instanceof Error ? e.message : 'unknown';
+        this.notify.log(`manual connect failed: ${msg}`);
+        this.notify.toast(`连接失败：${host}:${port}`);
       }
     };
     this.deviceController.triggerBroadcast = (): void => { this.triggerDiscoveryBroadcast(); };

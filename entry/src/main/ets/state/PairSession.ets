@@ -215,7 +215,12 @@ export class PairSession {
    * 会话终局只由三个明确信号决定：对端拒绝 / disconnected / 超时。
    */
   onError(id: string, code: number, msg: string): void {
-    const forThisSession: boolean = id.length > 0 && this.deviceId.length > 0 && id === this.deviceId;
+    // 手动连接（按地址拨号，会话尚无 deviceId）期间，传输层错误不带 deviceId —— 必须认领，
+    // 否则「连接失败」对用户完全静默（2026-12-06 实测：填错/连不上时界面无任何反馈）。
+    const manualDial: boolean = this.stage === 'connecting' && this.deviceId.length === 0;
+    const forThisSession: boolean = manualDial
+      ? id.length === 0
+      : (id.length > 0 && this.deviceId.length > 0 && id === this.deviceId);
     if (!forThisSession) {
       return;
     }

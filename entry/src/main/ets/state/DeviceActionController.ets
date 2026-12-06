@@ -146,6 +146,7 @@ export class DeviceActionController {
       this.log(`manual connect rejected: invalid port ${port}`);
       return;
     }
+    this.log(`manual connect: ${host}:${port}`);
     this.pairSessionStart('', `${host}:${port}`, host, port);
   }
 

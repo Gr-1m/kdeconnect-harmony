@@ -700,26 +700,21 @@ export struct DevicesTab {
   manualForm() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        TextInput({ text: this.manualHost, placeholder: 'host' })
+        // $$ 双向绑定：单向 `text` + onChange 在频繁重渲染下会丢输入（真机/模拟器实测只剩首字符）
+        TextInput({ text: $$this.manualHost, placeholder: 'host' })
           .layoutWeight(5)
           .height(40)
           .fontSize(13)
           .fontColor($r('app.color.text_primary'))
           .backgroundColor($r('app.color.input_bg'))
           .borderRadius(10)
-          .onChange((v: string) => {
-            this.manualHost = v;
-          })
-        TextInput({ text: this.manualPort, placeholder: 'port' })
+        TextInput({ text: $$this.manualPort, placeholder: 'port' })
           .layoutWeight(3)
           .height(40)
           .fontSize(13)
           .fontColor($r('app.color.text_primary'))
           .backgroundColor($r('app.color.input_bg'))
           .borderRadius(10)
-          .onChange((v: string) => {
-            this.manualPort = v;
-          })
         Button($r('app.string.connect'))
           .layoutWeight(3)
           .height(40)
