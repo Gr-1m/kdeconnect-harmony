@@ -16,6 +16,11 @@ import { PluginEvent } from './PluginEvent';
 
 const PACKET_NOTIFICATION: string = 'kdeconnect.notification';
 
+/** notification.request 的 body（ArkTS 禁无类型对象字面量；同构 SysVolumeBodyDto） */
+interface NotificationRequestBodyDto {
+  request?: boolean;
+}
+
 export class NotificationPlugin extends PluginBase {
   constructor() {
     super();
@@ -24,6 +29,15 @@ export class NotificationPlugin extends PluginBase {
     // caps 不动（既有 PluginRegistry.test.ets 有锁定）
     this.supportedPacketTypes = ['kdeconnect.notification'];
     this.outgoingPacketTypes = ['kdeconnect.notification.request'];
+  }
+
+  onCreate(): boolean {
+    // 建链即请求桌面推送通知列表：桌面 sendnotifications 只对发过请求的设备推送。
+    // body 与 Android 参考一致 {"request": true}；同构先例 SystemVolumePlugin.onCreate → requestSinks。
+    // 2026-12-06 实证：缺此请求 ⇒ 桌面 notify-send 永不达（应用侧 0 包、0 条）。
+    const body: NotificationRequestBodyDto = { request: true };
+    this.send('kdeconnect.notification.request', body);
+    return true;
   }
 
   onPacketReceived(packetType: string, body: Object): boolean {
