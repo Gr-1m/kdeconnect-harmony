@@ -1368,8 +1368,13 @@ struct Index {
 
   // 底栏图标修饰器：显式给字号 —— 本 SDK（API 26）的 BottomTabBarStyle 在 modifier 不带字号时，
   // 个别符号（如 gearshape/text_alignleft）会按自身 intrinsic 尺寸绘制，观感偏大且与胶囊不齐。
-  private tabIconModifier(index: number): SymbolGlyphModifier {
-    return new SymbolGlyphModifier(this.tabIcon(index)).fontSize(24);
+  // 图标颜色显式指定（不再依赖系统默认）：未选中统一 text_secondary、选中 accent。
+  // 真机实测：只用 fontSize 时，未选中项颜色不一致（设备/日志 渲染成近白 core≈(245,255,255)，
+  // 文件为灰 (141,156,185)），三态观感不统一。
+  private tabIconModifier(index: number, selected: boolean): SymbolGlyphModifier {
+    return new SymbolGlyphModifier(this.tabIcon(index))
+      .fontSize(24)
+      .fontColor([selected ? $r('app.color.accent') : $r('app.color.text_secondary')]);
   }
 
   // 底部页签使用标准 BottomTabBarStyle.of(符号图标, 文案)，
@@ -1928,8 +1933,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(0),
-              selected: this.tabIconModifier(0)
+              normal: this.tabIconModifier(0, false),
+              selected: this.tabIconModifier(0, true)
             },
             this.tabs[0].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1956,8 +1961,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(1),
-              selected: this.tabIconModifier(1)
+              normal: this.tabIconModifier(1, false),
+              selected: this.tabIconModifier(1, true)
             },
             this.tabs[1].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1984,8 +1989,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(2),
-              selected: this.tabIconModifier(2)
+              normal: this.tabIconModifier(2, false),
+              selected: this.tabIconModifier(2, true)
             },
             this.tabs[2].label)
             .verticalAlign(VerticalAlign.Center))
@@ -2012,8 +2017,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(3),
-              selected: this.tabIconModifier(3)
+              normal: this.tabIconModifier(3, false),
+              selected: this.tabIconModifier(3, true)
             },
             this.tabs[3].label)
             .verticalAlign(VerticalAlign.Center))
