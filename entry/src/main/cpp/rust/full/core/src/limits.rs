@@ -25,6 +25,9 @@ pub const DISCOVERY_BROADCAST_FAST_MS: u64 = 5_000;
 pub const DISCOVERY_BROADCAST_FAST_COUNT: u32 = 5;
 pub const DISCOVERY_LONG_INTERVAL_MS: u64 = 60_000;
 pub const DISCOVERY_BROADCAST_WHILE_LINKED: bool = false;
+/// 发现回拨限速（同设备）：收到 UDP identity 且无活跃链路时回拨（对齐 KDE 桌面/Android
+/// 「收到 identity 即建链」）；10s 覆盖启动期 5s×5 连播，避免首次握手未完成时重复拨号。
+pub const DISCOVERY_DIAL_INTERVAL_MS: u64 = 10_000;
 /// 同设备重连限速：kdeconnect-oh `01 §5` 取桌面/iOS 的 **500ms**（Android 为 1000ms）。
 pub const CONN_RATE_LIMIT_MS: u64 = 500;
 pub const PORT_PROBE_TIMEOUT_MS: u64 = 500;

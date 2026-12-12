@@ -27,6 +27,10 @@ export class SettingsController {
   themeMode: number = THEME_FOLLOW_SYSTEM;
   // S2 契约 §3.5：接收文件自动保存开关（默认开＝保持既有行为）；关＝落 spool 等用户处置
   autoSaveFiles: boolean = true;
+  // CCR-5（契约 setAcceptMode / setAutoAcceptSec）：接收模式与 offer 模式自动接受超时。
+  // 默认 spool = 既有行为不变；offer = 先派 TransferOffer 待确认（超时自动接受）。
+  acceptMode: string = 'spool';
+  autoAcceptSec: number = 10;
   language: string = LANG_SYSTEM;
   deviceName: string = DEFAULT_DEVICE_NAME;
   // P1-3：用户对插件默认开关的覆盖（空 = 全部用契约默认值）
@@ -97,6 +101,27 @@ export class SettingsController {
     this.autoSaveFiles = on;
     this.log(`auto-save files: ${on ? 'on' : 'off'}`);
     const entries: SettingEntry[] = [{ key: 'autoSaveFiles', value: on ? '1' : '0' }];
+    this.persistEntries(entries);
+  }
+
+  /**
+   * 接收模式（CCR-5）：`spool` | `offer` + offer 模式自动接受超时（秒，1..=3600）。
+   * 只负责存值与持久化；真正调用 native（需 start 之后）由页面 `applyAcceptMode()` 执行。
+   */
+  setAcceptSettings(mode: string, autoSec: number): void {
+    const nextMode: string = mode === 'offer' ? 'offer' : 'spool';
+    const sec: number = Math.floor(autoSec);
+    const nextSec: number = sec >= 1 && sec <= 3600 ? sec : 10;
+    if (this.acceptMode === nextMode && this.autoAcceptSec === nextSec) {
+      return;
+    }
+    this.acceptMode = nextMode;
+    this.autoAcceptSec = nextSec;
+    this.log(`accept mode: ${nextMode} (auto-accept ${nextSec}s)`);
+    const entries: SettingEntry[] = [
+      { key: 'acceptMode', value: nextMode },
+      { key: 'autoAcceptSec', value: `${nextSec}` }
+    ];
     this.persistEntries(entries);
   }
 

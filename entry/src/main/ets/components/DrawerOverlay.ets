@@ -89,7 +89,7 @@ export struct DrawerOverlay {
           this.drawerSectionRow(1, $r('app.string.remembered_devices'), this.rememberedCount)
           ForEach(this.rememberedList, (r: RememberedDevice) => {
             this.drawerRememberedRow(r)
-          }, (r: RememberedDevice) => `rem-${r.id}`)
+          }, (r: RememberedDevice) => `rem-${r.id}-${r.paired ? '1' : '0'}`)
 
           // 方案 C（MSG183）：rail 删除后，分区切换必须能从侧栏/抽屉完成 ⇒「发现设备」由标题改为可点分区行
           this.drawerSectionRow(2, $r('app.string.discovered_devices'), this.discoveredList.length)

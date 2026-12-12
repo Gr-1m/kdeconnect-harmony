@@ -237,5 +237,24 @@ mod tests {
         assert_eq!(pv["payloadState"], "finished");
         assert_eq!(pv["payloadBytesDone"], 42);
         assert_eq!(pv["payloadDirection"], "receive");
+        assert!(
+            pv.get("errorCode").is_none(),
+            "成功事件不带 errorCode（ArkTS 以 ?? 0 兜底）"
+        );
+    }
+
+    #[test]
+    fn payload_failure_json_carries_error_code_and_message() {
+        // kind 通道（setOnEvent）必须与类型化 NetEventJs 同形：失败原因可被 ArkTS 解码。
+        let mut p = ev(EventType::PayloadTransfer);
+        p.payload_state = "failed".to_owned();
+        p.payload_transfer_id = 7;
+        p.error_code = 7;
+        p.error_message = "peer never picked up".to_owned();
+        let v: serde_json::Value = serde_json::from_str(&event_json(&p)).unwrap();
+        assert_eq!(v["payloadState"], "failed");
+        assert_eq!(v["payloadTransferId"], 7);
+        assert_eq!(v["errorCode"], 7);
+        assert_eq!(v["errorMessage"], "peer never picked up");
     }
 }

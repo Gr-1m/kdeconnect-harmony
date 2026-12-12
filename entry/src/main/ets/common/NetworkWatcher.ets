@@ -9,7 +9,7 @@
 //   · 行为**逐字保持**（自 Index.registerNetworkListener/unregisterNetworkListener 原样搬出，零语义变更）。
 //
 // 背景（历史坑，勿改）：网络抖动 / 多网卡（WiFi+蜂窝+多卡）会连发 netAvailable，
-// 每次都同步调 native.triggerBroadcast() 会在主线程扎堆 —— 用户实测「手动打开 WiFi 那一瞬间 App 就卡住」。
+// 每次都同步调 native 的广播入口会在主线程扎堆 —— 用户实测「手动打开 WiFi 那一瞬间 App 就卡住」。
 // 故保留 3s 限频（对端周期广播 + native 侧 caps 变更重播已能覆盖发现）。
 
 import { connection } from '@kit.NetworkKit';
@@ -24,8 +24,8 @@ export class NetworkWatcher {
   };
   /** 页面限频器（key, 窗口毫秒）→ 是否放行 */
   gate: (key: string, ms: number) => boolean = () => true;
-  /** 触发一次 UDP identity 广播（页面内负责 probeNative 降级） */
-  triggerBroadcast: () => void = () => {
+  /** 网络变化提示（页面注入：契约 `KcBridge.networkChanged`；native 重新枚举接口并立即重广播） */
+  networkChanged: (snapshotJson: string) => void = () => {
   };
 
   /** 注册网络变化监听（幂等：已注册则直接返回） */
@@ -36,11 +36,13 @@ export class NetworkWatcher {
     try {
       const c: connection.NetConnection = connection.createNetConnection();
       c.on('netAvailable', (): void => {
-        if (!this.gate('net:triggerBroadcast', 3000)) {
+        if (!this.gate('net:networkChanged', 3000)) {
           return;
         }
-        this.log('network available — trigger discovery broadcast');
-        this.triggerBroadcast();
+        this.log('network available — notify native to re-broadcast discovery');
+        // 契约 networkChanged 的载荷形状为 {ifaces,trusted,ssid?}；native 当前忽略内容、自行枚举接口，
+        // 只置 trusted 位（不缺省写成空 ifaces，避免将来被误读为「没有接口」）。
+        this.networkChanged('{"trusted":true}');
       });
       c.on('netLost', (): void => {
         this.log('network lost');

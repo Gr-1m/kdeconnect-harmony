@@ -16,7 +16,7 @@
 | 功能 | 状态 | 协议包 |
 |---|---|---|
 | 设备发现与配对 | ✅ 可用 | `kdeconnect.identity`, `kdeconnect.pair` |
-| 文件分享 | ✅ 可用（0.8.4 起批量 UI） | `kdeconnect.share.request`, `share.request.update` |
+| 文件分享 | ✅ 可用（0.8.4 起批量 UI；可选「接收前确认」offer 模式） | `kdeconnect.share.request`, `share.request.update` |
 | 剪贴板同步（双向） | ✅ 可用 | `kdeconnect.clipboard`, `kdeconnect.clipboard.connect` |
 | 查找设备（响铃） | ✅ 可用 | `kdeconnect.ping` |
 | 电池状态（双向） | ✅ 可用 | `kdeconnect.battery`, `kdeconnect.battery.request` |

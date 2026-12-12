@@ -65,6 +65,8 @@ pub struct ConnHandle {
     pub shutdown: AtomicBool,
     /// 用于跨线程 shutdown（`TcpStream` 的 clone 共享同一 fd；`shutdown` 影响底层 socket）。
     stream: Mutex<Option<TcpStream>>,
+    /// 出站目标 `(deviceId, protocolVersion)`（已知时首包发 26.12 连接包；入向为 None）。
+    pub target_device: Option<(String, i32)>,
 }
 
 impl ConnHandle {
@@ -94,6 +96,7 @@ impl ConnHandle {
             tx_bytes: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             stream: Mutex::new(stream.try_clone().ok()),
+            target_device: None,
         }
     }
 
@@ -344,6 +347,7 @@ fn incoming_inner(
         state.protocol_version = info.protocol_version;
     }
     shared.remember_port(&handle.host, info.tcp_port);
+    shared.remember_host_device(&handle.host, &info.device_id);
     if info.protocol_version != PROTOCOL_VERSION {
         // 不致命（保持互操作），但留痕：KDE 三端当前均为 8。
         logw!(
@@ -402,10 +406,14 @@ fn incoming_inner(
         state.peer_cert_der = leaf;
         state.peer_cert_pem = pem.clone();
         state.peer_cn = cn;
-        if !state.connected_notified {
+        // 出站（client）方向此处的 deviceId 仍为空：identity 在 TLS 之后才到。
+        // 此时若发 Connected，ArkTS 会因 deviceId=='' 丢弃且 connected_notified 被占位，
+        // identity 到达后不再补发 ⇒ UI 永远看不到设备（2026-12-06 实测）。
+        // ⇒ 只在 deviceId 已知（入站/identity 已解析）时发；否则交给 identity 分支补发。
+        if !state.connected_notified && !state.device_id.is_empty() {
             state.connected_notified = true;
             shared.remember_peer_cert(&state.device_id, pem.clone());
-            shared.emit_connected(&state, true, &handle.host, handle.port);
+            shared.emit_connected(&state, handle.is_incoming, &handle.host, handle.port);
         }
     }
 
@@ -423,10 +431,23 @@ fn outgoing_inner(
     stream.set_read_timeout(Some(Duration::from_millis(TLS_HANDSHAKE_POLL_MS)))?;
     stream.set_write_timeout(Some(Duration::from_millis(2000)))?;
 
-    // 拨号方先发明文 identity，再起 TLS server 握手。
-    stream.write_all(shared.identity_frame().as_bytes())?;
+    // 拨号方先发首包，再起 TLS server 握手。
+    // 26.12.0 起对端要求 `isValidConnectionPacket`（合法 targetDeviceId），已知目标必须发连接包；
+    // 未知道目标保持明文 identity（兼容旧对端 / 本仓旧实现）。
+    let first = match handle.target_device.as_ref() {
+        Some((target, protocol_version)) => {
+            crate::packet::build_connection(&shared.identity_frame(), target, *protocol_version)
+        }
+        None => shared.identity_frame(),
+    };
+    stream.write_all(first.as_bytes())?;
     logi!(
-        "outgoing plain identity sent to {}:{}",
+        "outgoing {} sent to {}:{}",
+        if handle.target_device.is_some() {
+            "connection packet"
+        } else {
+            "plain identity"
+        },
         handle.host,
         handle.port
     );
@@ -463,6 +484,10 @@ fn outgoing_inner(
             crate::cert_ext::cert_pem_from_der(&state.peer_cert_der)
         };
         state.peer_cn = cn;
+        // 与入向对称：TLS 完成后链路即为加密态。缺这一步 ⇒ `linked_devices()` 永远为空
+        // （出向建链不可见）⇒ 已建链仍周期广播（对端收到会重建链路）、存活设备被误报 DeviceLost、
+        // 发现回拨无法识别已有链路（MSG287 N2 依赖）。
+        state.state = ConnectionState::Encrypted;
     }
 
     let mut pending = Vec::new();
@@ -758,11 +783,25 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
                         state.peer_cert_pem =
                             crate::cert_ext::cert_pem_from_der(&state.peer_cert_der);
                     }
+                    // 出站（client）方向：TLS 完成时对端 deviceId 仍为空（identity 在 TLS 之后才到），
+                    // Connected 只能在此首次已知时补发；与 TLS 完成点（要求 deviceId 非空）互斥，
+                    // 不会双发。缺了它 ⇒ 手动连接后 ArkTS 收不到 connected ⇒ 设备列表永远为空
+                    //（2026-12-06 实测：桌面 reachable 但应用侧 connectedDevices 空）。
+                    if !state.connected_notified {
+                        state.connected_notified = true;
+                        shared.emit_connected(
+                            &state,
+                            handle.is_incoming,
+                            &handle.host,
+                            handle.port,
+                        );
+                    }
                 }
                 shared.remember_peer_cert(&info.device_id, {
                     let state = handle.state.lock().map_err(|_| ())?;
                     state.peer_cert_pem.clone()
                 });
+                shared.remember_host_device(&handle.host, &info.device_id);
                 // 先登记新链路，再关闭同设备旧链路（顺序不可颠倒）。
                 shared.bind_device(&info.device_id, handle.id);
                 for stale in shared.conns_with_device(&info.device_id) {
@@ -826,6 +865,12 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
             };
             shared.emit_pairing_request(&snapshot.0, &handle.host, handle.port);
             if snapshot.1 {
+                if !snapshot.0.peer_cert_pem.is_empty() {
+                    shared.remember_peer_cert(
+                        &snapshot.0.device_id,
+                        snapshot.0.peer_cert_pem.clone(),
+                    );
+                }
                 shared.emit_connected(&snapshot.0, handle.is_incoming, &handle.host, handle.port);
             }
         }
@@ -834,6 +879,27 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
     // identity 帧也要继续走 packetReceived（ArkTS 的 caps 协商依赖它）。
     let mut transfer_id = 0u64;
     let device_id = handle.device_id().unwrap_or_default();
+
+    // 配对帧的信任状态机（与 KDE 桌面 `PairingHandler` 对等，消除两处竞态）：
+    // - `pair:false` ⇒ 对端解除配对：立即清本侧信任（否则后续插件包继续发，对端反复 unpair）；
+    // - `pair:true` 且**无 timestamp** ⇒ 对端接受本侧请求：仅在确有挂起请求时信任该链路证书
+    //   （对端紧接着就会发插件包，若等 ArkTS 异步回填信任会被未配对门禁误杀——2026-12-06 实测 E202）。
+    if parsed.r#type == "kdeconnect.pair" && !device_id.is_empty() {
+        if let Ok(serde_json::Value::Object(body)) =
+            serde_json::from_str::<serde_json::Value>(&parsed.body)
+        {
+            match body.get("pair").and_then(serde_json::Value::as_bool) {
+                Some(false) => {
+                    shared.remove_trusted(&device_id);
+                    shared.clear_pair_pending(&device_id);
+                }
+                Some(true) if !body.contains_key("timestamp") => {
+                    trust_if_pair_pending(shared, &device_id);
+                }
+                _ => {}
+            }
+        }
+    }
 
     // P0-1（MSG262）：**未配对设备只放行 identity / pair**，其余包一律丢弃 + 断链，
     // 绝不静默路由到插件（AGENTS.md：未配对设备只收 `kdeconnect.pair`，其余丢弃并 unpair）。
@@ -915,6 +981,13 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
     Ok(())
 }
 
+/// 接受帧（`pair:true` 无 timestamp）只在「确有挂起请求」时授信（防未请求即被授信）。
+fn trust_if_pair_pending(shared: &Shared, device_id: &str) {
+    if shared.take_pair_pending(device_id) {
+        shared.trust_peer_cert(device_id);
+    }
+}
+
 /// 监听线程调用：登记并启动一条入向连接。
 pub fn spawn_incoming(shared: &Arc<Shared>, stream: TcpStream) -> bool {
     let host = stream
@@ -946,7 +1019,12 @@ pub fn spawn_incoming(shared: &Arc<Shared>, stream: TcpStream) -> bool {
 }
 
 /// 由 NAPI 线程/栈调用：构造并登记一条出向连接。
-pub fn spawn_outgoing(shared: &Arc<Shared>, host: String, port: u16) -> bool {
+pub fn spawn_outgoing(
+    shared: &Arc<Shared>,
+    host: String,
+    port: u16,
+    target_device: Option<(String, i32)>,
+) -> bool {
     // 真正连接在 run_outgoing 内做；stream 建立后由 `set_stream` 补登记（供跨线程 shutdown）。
     let (tx, rx) = std::sync::mpsc::channel();
     let id = shared.alloc_conn_id();
@@ -964,6 +1042,7 @@ pub fn spawn_outgoing(shared: &Arc<Shared>, host: String, port: u16) -> bool {
         tx_bytes: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
         stream: Mutex::new(None),
+        target_device,
     });
     shared.register_conn(handle.clone());
     let shared2 = shared.clone();

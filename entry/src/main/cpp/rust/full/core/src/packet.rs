@@ -86,6 +86,38 @@ pub fn build_identity(
     )
 }
 
+/// KDE Connect 26.12+ 的「连接包」：identity + `body.targetDeviceId` / `targetProtocolVersion`
+/// （对应 `DeviceInfo::toConnectionPacket`）。
+///
+/// 26.12.0 起桌面/Android 对 TCP 首包执行 `isValidConnectionPacket`（要求合法 `targetDeviceId`），
+/// 明文 identity 会被 `Invalid connection packet received` 直接 abort；旧版本忽略这两个字段，
+/// 因此对已知道 deviceId 的目标一律发连接包即可兼容新旧。
+pub fn build_connection(
+    identity_json: &str,
+    target_device_id: &str,
+    target_protocol_version: i32,
+) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(identity_json) else {
+        return identity_json.to_owned();
+    };
+    let Some(body) = v.get_mut("body").and_then(|b| b.as_object_mut()) else {
+        return identity_json.to_owned();
+    };
+    body.insert(
+        "targetDeviceId".to_owned(),
+        serde_json::Value::String(target_device_id.to_owned()),
+    );
+    body.insert(
+        "targetProtocolVersion".to_owned(),
+        serde_json::Value::from(target_protocol_version),
+    );
+    let mut out = v.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// 解析 identity 帧；deviceId 非法/非 identity → None。
 pub fn parse_identity(json: &str) -> Option<DeviceInfo> {
     let info = kdc_core::packet::parse_identity(json)?;
@@ -115,6 +147,30 @@ pub fn frame_limit(is_identity_hint: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_frame_carries_target_fields() {
+        let base = build_identity(
+            "0123456789abcdef0123456789abcdef",
+            "t",
+            "phone",
+            1716,
+            &[],
+            &[],
+        );
+        let frame = build_connection(&base, "fedcba9876543210fedcba9876543210", 8);
+        assert!(frame.ends_with('\n'));
+        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(v["type"], "kdeconnect.identity");
+        assert_eq!(
+            v["body"]["targetDeviceId"],
+            "fedcba9876543210fedcba9876543210"
+        );
+        assert_eq!(v["body"]["targetProtocolVersion"], 8);
+        assert_eq!(v["body"]["deviceId"], "0123456789abcdef0123456789abcdef");
+        // 非法输入原样返回（不在热路径 panic）
+        assert_eq!(build_connection("not json", "x", 8), "not json");
+    }
 
     #[test]
     fn device_name_filter_follows_spec() {

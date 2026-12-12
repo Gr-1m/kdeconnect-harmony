@@ -107,6 +107,10 @@ export class PayloadController {
   }
 
   toState(v: string): PayloadState {
+    if (v === 'offer') {
+      // CCR-5：offer 模式待决（尚未开始收数据；接受/拒绝/超时自动接受后再转 started）
+      return 'offer';
+    }
     if (v === 'started') {
       return 'started';
     }
@@ -519,8 +523,10 @@ export class PayloadController {
       item.timeMs = Date.now();
       this.putReceivedHistory(item);
     }
-    // S2：接收方向挂到批次（新建批 / 计数 / 结算），发送方向不参与批次
-    if (item.direction === 'receive' && item.deviceId.length > 0) {
+    // S2：接收方向挂到批次（新建批 / 计数 / 结算），发送方向不参与批次。
+    // offer（CCR-5）是**未开始**的待决要约：不进批（否则批头会以 0/N 常驻到用户确认/超时），
+    // 等 started 事件真正开始接收时再挂批。
+    if (item.direction === 'receive' && item.deviceId.length > 0 && state !== 'offer') {
       this.attachToReceiveBatch(item, idx < 0, state);
     }
     // MSG220 §2：**不再**把 filePath 非空作为前置条件 —— 自动保存走 keepPayload(tid, dest)（native 自己搬 spool），
@@ -762,6 +768,10 @@ export class PayloadController {
 
   payloadStateText(p: PayloadTransfer): string {
     const send: boolean = p.direction === 'send';
+    if (p.state === 'offer') {
+      // CCR-5：offer 模式待用户确认（或超时自动接受）
+      return this.resText($r('app.string.files_offer_pending').id);
+    }
     if (p.state === 'started' || p.state === 'progress') {
       return this.resText(send ? $r('app.string.files_sending').id : $r('app.string.files_receiving').id);
     }
@@ -1309,10 +1319,50 @@ export class PayloadController {
       return;
     }
     try {
-      KcBridge.cancelPayload(p.transferId);
+      // 契约名 `cancelTransfer`（与 `cancelPayload` 同一 native 调用；冻结名优先）
+      KcBridge.cancelTransfer(p.transferId);
       this.log(`payload cancel requested #${p.transferId}`);
     } catch (e) {
-      this.log('cancelPayload error: ' + (e instanceof Error ? e.message : 'unknown'));
+      this.log('cancelTransfer error: ' + (e instanceof Error ? e.message : 'unknown'));
+    }
+  }
+
+  // ========== offer 模式（契约 setAcceptMode="offer"；CCR-5）==========
+
+  /**
+   * 接受待决 offer（`acceptTransfer`；native 侧 = 开始真正接收）。
+   * `destPath` 留空 ⇒ 按既有 spool 流程收完，再由「自动保存 / 待处置」逻辑落盘
+   * （与 spool 模式行为一致；指定目标路径的自动落盘留给将来 UI）。
+   */
+  acceptOffer(p: PayloadTransfer): void {
+    if (p.state !== 'offer') {
+      return;
+    }
+    let ok: boolean = false;
+    try {
+      // 契约 `acceptTransfer` 返回 void；这里需要「是否真的接受成功」给用户反馈，
+      // 故走 stage-A 别名 `keepPayload`（其 boolean 返回值正是 PLAN_STAGE_B §2B 保留该别名的原因）。
+      // offer 未决时 native 语义 = 接受要约并开始接收。
+      ok = KcBridge.keepPayload(p.transferId, '');
+    } catch (e) {
+      this.log('acceptTransfer error: ' + (e instanceof Error ? e.message : 'unknown'));
+    }
+    this.log(ok ? `offer accepted #${p.transferId}` : `offer accept failed #${p.transferId}`);
+    if (!ok) {
+      this.toast(this.resText($r('app.string.toast_offer_accept_failed').id));
+    }
+  }
+
+  /** 拒绝待决 offer（`rejectTransfer`）：native 派 TransferDone(cancelled)，按既有终态路径收口 */
+  rejectOffer(p: PayloadTransfer): void {
+    if (p.state !== 'offer') {
+      return;
+    }
+    this.log(`offer rejected #${p.transferId}`);
+    try {
+      KcBridge.rejectTransfer(p.transferId);
+    } catch (e) {
+      this.log('rejectTransfer error: ' + (e instanceof Error ? e.message : 'unknown'));
     }
   }
 

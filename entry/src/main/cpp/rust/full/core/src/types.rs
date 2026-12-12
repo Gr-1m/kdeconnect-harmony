@@ -176,6 +176,14 @@ pub fn net_event_json(ev: &NetEvent) -> String {
         if !ev.payload_file_path.is_empty() {
             put("payloadFilePath", json!(ev.payload_file_path));
         }
+        // 与类型化通道（NetEventJs.error_code）对齐：payload 失败/取消原因必须可解码，
+        // 否则 ArkTS `PayloadController` 的 errorCode 分支（如 code 7「未取件」）在 kind 通道上失效。
+        if ev.error_code != 0 {
+            put("errorCode", json!(ev.error_code));
+        }
+        if !ev.error_message.is_empty() {
+            put("errorMessage", json!(ev.error_message));
+        }
     }
     Value::Object(obj).to_string()
 }

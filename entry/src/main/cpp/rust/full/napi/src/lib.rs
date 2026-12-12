@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use napi_derive_ohos::napi;
-use napi_ohos::bindgen_prelude::{Error, Function, Result, Status, Unknown};
+use napi_ohos::bindgen_prelude::{Error, FnArgs, Function, Result, Status, Unknown};
 use napi_ohos::threadsafe_function::{
     ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
@@ -136,7 +136,11 @@ impl From<NetEvent> for NetEventJs {
 type EventTsfn = ThreadsafeFunction<NetEventJs, Unknown<'static>, NetEventJs, Status, false>;
 
 /// `setOnEvent(kind, eventJson)` 的 kind 通道 TSFN（两个实参）。
-type KindTsfn = ThreadsafeFunction<(u32, String), Unknown<'static>, (u32, String), Status, false>;
+// ⚠️ `CallJsBackArgs` 必须是 `FnArgs<..>`：napi-ohos 对裸元组走 blanket 实现（整个元组作为**一个** JS 参数，
+// 即 Array），只有 `FnArgs<(u32, String)>` 才展开成两个实参（`cb(kind, json)`）。
+// 2026-12-06 真机实测：裸元组导致 ArkTS 收到 `kind = [15, json]`，B-1 解码全部丢弃（连接成功但 UI 超时）。
+type KindTsfn =
+    ThreadsafeFunction<(u32, String), Unknown<'static>, FnArgs<(u32, String)>, Status, false>;
 
 /// 启动前回灌的 capabilities（incoming, outgoing）。
 type PendingCaps = LazyLock<Mutex<Option<(Vec<String>, Vec<String>)>>>;
@@ -194,7 +198,7 @@ pub fn set_on_event(callback: Function<'static>) -> Result<()> {
     let tsfn: KindTsfn = callback
         .build_threadsafe_function::<(u32, String)>()
         .callee_handled::<false>()
-        .build_callback(|ctx: ThreadsafeCallContext<(u32, String)>| Ok(ctx.value))
+        .build_callback(|ctx: ThreadsafeCallContext<(u32, String)>| Ok(ctx.value.into()))
         .map_err(|e| Error::new(Status::GenericFailure, format!("create kind tsfn: {e}")))?;
     *bridge = Some(tsfn);
     events::set_kind_callback(Some(std::sync::Arc::new(|kind: i32, json: String| {
@@ -254,6 +258,20 @@ pub fn send_packet(device_id: String, packet_json: String) -> bool {
     stack::current()
         .map(|stack| stack.send_packet(&device_id, &packet_json))
         .unwrap_or(false)
+}
+
+#[napi]
+pub fn connect_to_peer_targeted(
+    host: String,
+    port: u16,
+    target_device_id: String,
+    target_protocol_version: i32,
+) -> bool {
+    if let Some(stack) = stack::current() {
+        stack.connect_to_peer_targeted(host, port, target_device_id, target_protocol_version)
+    } else {
+        not_started("connectToPeerTargeted")
+    }
 }
 
 #[napi]
@@ -456,5 +474,22 @@ pub fn set_device_name(name: String) -> bool {
     match stack::current() {
         Some(stack) => stack.set_device_name(&name),
         None => not_started("setDeviceName"),
+    }
+}
+
+#[cfg(test)]
+mod not_started_tests {
+    use super::*;
+
+    /// MSG284：未启动时这些入口必须返回 false 且不 panic（契约：false = 未启动/参数非法）。
+    #[test]
+    fn payload_controls_return_false_before_start() {
+        assert!(!keep_payload(1, "/tmp/kdc-unstarted.bin".to_owned()));
+        assert!(!discard_payload(1));
+        assert!(!set_accept_mode("offer".to_owned()));
+        assert!(!set_auto_accept_sec(10));
+        // 非法 transferId 在任何状态下都直接 false。
+        assert!(!keep_payload(0, "/tmp/kdc-unstarted.bin".to_owned()));
+        assert!(!discard_payload(-3));
     }
 }

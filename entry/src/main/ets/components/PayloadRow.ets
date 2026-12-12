@@ -20,6 +20,15 @@ export struct PayloadRow {
   // B2：用户手势导出（沙箱 → 用户选的位置）
   onExport: (p: PayloadTransfer) => void = () => {
   };
+  // CCR-5：offer 模式待决条目的接受/拒绝
+  onAcceptOffer: (p: PayloadTransfer) => void = () => {
+  };
+  onRejectOffer: (p: PayloadTransfer) => void = () => {
+  };
+
+  private isOffer(): boolean {
+    return this.transfer.state === 'offer';
+  }
 
   private isActive(): boolean {
     return this.transfer.state === 'started' || this.transfer.state === 'progress';
@@ -43,7 +52,11 @@ export struct PayloadRow {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        if (this.isActive()) {
+        if (this.isOffer()) {
+          Text($r('app.string.files_offer_pending'))
+            .fontSize(10)
+            .fontColor($r('app.color.accent_text'))
+        } else if (this.isActive()) {
           Text(this.transfer.direction === 'receive' ? $r('app.string.files_receiving') : $r('app.string.files_sending'))
             .fontSize(10)
             .fontColor($r('app.color.accent_text'))
@@ -104,6 +117,32 @@ export struct PayloadRow {
             .borderRadius(8)
             .onClick(() => {
               this.onExport(this.transfer);
+            })
+        }
+        .width('100%')
+      }
+
+      // CCR-5：offer 模式待决 —— 接受 / 拒绝（超时由 native 自动接受）
+      if (this.isOffer()) {
+        Row({ space: 8 }) {
+          Button($r('app.string.files_action_accept'))
+            .layoutWeight(1)
+            .fontSize(12)
+            .height(32)
+            .backgroundColor($r('app.color.accent'))
+            .borderRadius(8)
+            .onClick(() => {
+              this.onAcceptOffer(this.transfer);
+            })
+          Button($r('app.string.files_action_reject'))
+            .layoutWeight(1)
+            .fontSize(12)
+            .height(32)
+            .backgroundColor($r('app.color.danger_bg'))
+            .fontColor($r('app.color.danger_text'))
+            .borderRadius(8)
+            .onClick(() => {
+              this.onRejectOffer(this.transfer);
             })
         }
         .width('100%')

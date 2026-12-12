@@ -16,7 +16,7 @@ A HarmonyOS (OpenHarmony API 26) port of [KDE Connect](https://kdeconnect.kde.or
 | Feature | Status | Protocol Packet |
 |---|---|---|
 | Device discovery & pairing | ✅ Working | `kdeconnect.identity`, `kdeconnect.pair` |
-| File sharing | ✅ Working (batch UI in 0.8.4) | `kdeconnect.share.request`, `share.request.update` |
+| File sharing | ✅ Working (batch UI in 0.8.4; optional receive confirmation / offer mode) | `kdeconnect.share.request`, `share.request.update` |
 | Clipboard sync (bidirectional) | ✅ Working | `kdeconnect.clipboard`, `kdeconnect.clipboard.connect` |
 | Find my device (ring) | ✅ Working | `kdeconnect.ping` |
 | Battery status (bidirectional) | ✅ Working | `kdeconnect.battery`, `kdeconnect.battery.request` |

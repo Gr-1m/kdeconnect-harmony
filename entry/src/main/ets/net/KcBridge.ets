@@ -18,7 +18,7 @@
 import native from 'libkdeconnect_napi.so';
 import { NetConfig, CertPair, NetEvent } from 'libkdeconnect_napi.so';
 // B-1：kind→NetEvent 单映射表（纯逻辑；门禁 tools/check-event-kinds.py）
-import { decodeEvent } from '../common/EventKind';
+import { decodeEvent, normalizeKindArgs, KindEventArgs } from '../common/EventKind';
 
 // 类型再导出：其余文件从这里取类型，不再直接 import .so
 export { NetConfig, CertPair, NetEvent };
@@ -75,6 +75,20 @@ export class KcBridge {
     probeNative('connectToPeer', (): void => {
       native.connectToPeer(host, port);
     });
+  }
+
+  /**
+   * 显式目标连接（KDE 26.12+ 首包要求 targetDeviceId/targetProtocolVersion）。
+   * 运行期探测：native 未提供该导出时返回 false（调用方可回退旧 API）。
+   */
+  static connectToPeerTargeted(host: string, port: number, targetDeviceId: string,
+    targetProtocolVersion: number): boolean {
+    try {
+      return probeNative('connectToPeerTargeted', (): boolean =>
+        native.connectToPeerTargeted(host, port, targetDeviceId, targetProtocolVersion));
+    } catch (e) {
+      return false;
+    }
   }
 
   static disconnect(deviceId: string): void {
@@ -275,7 +289,15 @@ export class KcBridge {
    */
   static setOnEvent(cb: (kind: number, eventJson: string) => void): void {
     probeNative('setOnEvent', (): void => {
-      native.setOnEvent(cb);
+      // ⚠️ 运行时实测：napi-rs 把 `(kind: u32, eventJson: String)` 元组作为**单个数组实参**
+      // 投递给 JS 回调（而冻结契约声明为两个实参）⇒ 这里归一化，否则上层拿到
+      // kind=[15,"{...}"]、json=undefined，decodeEvent 查表必然失败并丢弃所有事件。
+      native.setOnEvent((kind: number, eventJson: string): void => {
+        const args: KindEventArgs | undefined = normalizeKindArgs(kind, eventJson);
+        if (args !== undefined) {
+          cb(args.kind, args.json);
+        }
+      });
     });
   }
   /**

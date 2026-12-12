@@ -70,6 +70,9 @@ $copies = @(
   @{ from = "$commonDir\ContractVersion.ets";   to = 'ContractVersion.ts' },
   @{ from = "$commonDir\KcError.ets";          to = 'KcError.ts' },
   @{ from = "$commonDir\EventKind.ets";         to = 'EventKind.ts' },
+  @{ from = "$commonDir\TrustLogic.ets";        to = 'TrustLogic.ts' },
+  @{ from = "$commonDir\ConnectTarget.ets";    to = 'ConnectTarget.ts' },
+  @{ from = "$commonDir\LayoutLogic.ets";      to = 'LayoutLogic.ts' },
   @{ from = "$commonDir\EventShapes.ets";       to = 'EventShapes.ts' },
   @{ from = "$commonDir\ShareIntent.ets";      to = 'ShareIntent.ts' },
   @{ from = "$repo\entry\src\main\ets\plugins\PluginRegistry.ets"; to = 'PluginRegistry.ts' },
@@ -87,6 +90,9 @@ $copies = @(
   @{ from = "$testDir\ContractVersion.test.ets";  to = 'ContractVersion.test.ts' },
   @{ from = "$testDir\KcError.test.ets";         to = 'KcError.test.ts' },
   @{ from = "$testDir\EventKind.test.ets";      to = 'EventKind.test.ts' },
+  @{ from = "$testDir\TrustLogic.test.ets";    to = 'TrustLogic.test.ts' },
+  @{ from = "$testDir\ConnectTarget.test.ets"; to = 'ConnectTarget.test.ts' },
+  @{ from = "$testDir\LayoutLogic.test.ets";   to = 'LayoutLogic.test.ts' },
   @{ from = "$testDir\ShareIntent.test.ets";    to = 'ShareIntent.test.ts' }
 )
 

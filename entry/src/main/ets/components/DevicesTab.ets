@@ -22,7 +22,6 @@ export struct DevicesTab {
   @Prop discoveredDevices: DeviceItem[] = [];
   @Prop rememberedDevices: RememberedDevice[] = [];
   // 配对态要用**全量**已知设备表（含在线的），不能用上面那份离线子集
-  @Prop rememberedAll: RememberedDevice[] = [];
   @Prop immersive: boolean = false;
   // AP-1：本侧已发起、等待对端确认的设备 id
   @Prop requestedPairIds: string[] = [];
@@ -128,7 +127,7 @@ export struct DevicesTab {
   // 是否处于配对态：**必须看 paired 标记**（需求 3 后条目会永久保留，
   // 只判断"存在条目"会把已解除配对的设备误判为已配对——用户实测反馈的 bug）
   private isPaired(deviceId: string): boolean {
-    return this.rememberedAll.some((r: RememberedDevice) => r.id === deviceId && r.paired);
+    return this.controller.isPairedId(deviceId);
   }
 
   private batteryOf(deviceId: string): string {
@@ -683,7 +682,7 @@ export struct DevicesTab {
       return live;
     }
     const rem: RememberedDevice | undefined =
-      this.rememberedAll.find((r: RememberedDevice) => r.id === this.selectedDeviceId);
+      this.controller.rememberedDevices.find((r: RememberedDevice) => r.id === this.selectedDeviceId);
     const name: string = rem === undefined ? this.selectedDeviceId : rem.name;
     const item: DeviceItem = {
       id: this.selectedDeviceId,
@@ -769,7 +768,7 @@ export struct DevicesTab {
         }
         ForEach(this.rememberedDevices, (r: RememberedDevice) => {
           this.rememberedRow(r)
-        }, (r: RememberedDevice) => r.id)
+        }, (r: RememberedDevice) => `${r.id}-${r.paired ? '1' : '0'}`)
       } else if (this.controller.deviceSection === 2) {
         // 方案 C（MSG183）：「发现设备」是下拉刷新的落点（手机/平板一致）。
         // 刷新 = 触发一次 identity 广播，1.5s 后自动收起刷新态（承接原 rail 的 Refresh 语义）。
@@ -809,7 +808,7 @@ export struct DevicesTab {
   }
 
   // 方案 C（MSG183）：平板与手机共用同一布局——单列、内容高、由页面级 List 承载整页滚动。
-  // 原 sideBySide 分支（30% rail + 主区 Scroll）已删除；设备/分区选择由页面 HdsSideBar 承担。
+  // 原 sideBySide 分支（30% rail + 主区 Scroll）已删除；设备/分区选择由页面 SideBarContainer 承担。
   build() {
     // **内容高**布局：不能再用 height('100%')/layoutWeight(1)，否则本组件填满 ListItem 的视口，
     // 页面级 List 反而无内容可滚（位于底部的「通知」区块将不可达）。
