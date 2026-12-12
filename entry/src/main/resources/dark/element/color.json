@@ -115,6 +115,10 @@
     {
       "name": "dialog_mask",
       "value": "#99000000"
+    },
+    {
+      "name": "pill_tint",
+      "value": "#0AFFFFFF"
     }
   ]
 }

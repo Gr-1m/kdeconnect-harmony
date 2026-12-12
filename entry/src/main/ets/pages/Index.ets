@@ -2034,7 +2034,9 @@ struct Index {
           maskHeight: 0,
           systemMaterial: new uiMaterial.ImmersiveMaterial({
             style: this.capsuleStyle(),
-            materialColor: $r('app.color.pill_material'),
+            // 4% 白 tint：对齐 HDS 胶囊通透度（实测中位 (42,60,96)/lum61.8 vs HDS (39,62,104)/62.4）；
+            // 旧 navy 20% 为 (31,47,81)/49.8（偏暗）。浅色主题沿用 25% 白（Pill 在亮底需要轻微提亮）。
+            materialColor: $r('app.color.pill_tint'),
             applyShadow: true,
             interactive: true,
             // 官方示例4：光感交互反馈（默认白色光感）；null 可显式关闭。
