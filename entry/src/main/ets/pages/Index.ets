@@ -2281,7 +2281,14 @@ struct Index {
         .width('100%')
         .height('100%')
         .backgroundColor(Color.Transparent)
-        .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
+        // 侧栏材质对齐 HDS `HdsSideBar.isSideBarBlur`（真机实测基线，MatePad Mini + SpatialPhone）：
+        //   HDS 面板中部 (6.5,23.1,55.0)/lum21.8、下部 (3.9,15.4,48.4)/lum15.7；
+        //   旧 `backgroundBlurStyle(BACKGROUND_THIN)` 为 (18.6,26.6,44.7)/26.3 —— 明显偏灰偏亮、蓝色不足。
+        // HDS 是「逐通道压暗 + 提饱和」的滤镜（R 压到 ~1/3、B 更高），叠色做不到 ⇒ 用 backgroundEffect：
+        //   radius 30（模糊强度与 HDS 同量级：锐度 0.10~0.14）、saturation 1.15、brightness 0.93（非线性，见下）。
+        // 实测结果 (5.5,22.2,57.8)/lum21.3 ⇒ 与 HDS 中部差 ≤3/通道。
+        // 备注：brightness 非线性很强（0.95→lum26.0、0.88→12.6、0.93→21.3），调参时小步改。
+        .backgroundEffect({ radius: 30, saturation: 1.15, brightness: 0.93 })
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         Column() {
           this.contentPanel()
