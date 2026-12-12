@@ -875,6 +875,8 @@ struct Index {
   // (恰为 `contentStartOffset(56)` 的负值),滚动后转为正数 ⇒ 实际滚动距离 = y + 56。
   private static readonly TOP_INSET_VP: number = 56;
   // HDS 逆向对标：ENABLE_BLUR_OFFSET=9 / DISABLE_BLUR_OFFSET=10（同一偏移量级）。
+  // 标题栏高度（vp）：内容区顶带与滚动阈值都以它为准（单一真源）。
+  private static readonly TITLE_BAR_VP: number = 56;
   private static readonly TOP_BAND_RAMP_VP: number = 10;
 
   private updateTopBand(scroller: Scroller): void {
@@ -2066,43 +2068,26 @@ struct Index {
       // TODO(2026-12-06, 用户标记): 顶带分割线问题暂用 C 方案(仅渐变遮罩/无模糊)。
       // 后续若引入 HDS Navigation 的 IMMERSIVE_GRADIENT_BLUR(需带 HDS 的真机验证),
       // 再替换为官方渐变模糊;方案对比见 devdocs/ARKTS_GUIDE.md。
-      // 统一顶带：通知栏 + 标题栏作为整体做毛玻璃（上探到屏幕顶，覆盖 0..(状态栏+56vp)），
-      // 顶浓底透；标题文字/按钮由上层 Navigation 覆盖层绘制，不受影响。
-      // 状态栏区遮罩：系统状态栏在内容区之外，标准 ArkUI 的背景模糊无法跨窗采样
-      // （真机实测：越界节点的 backgroundBlurStyle 不渲染），此处只能用渐变遮罩逼近。
+      // 顶带（对齐 HDS：ace_engine_ext/framework/core/components/hds_nav 实现）：
+      //   MaskBlur = Rosen 复合滤镜（半径渐变模糊 radius=16px, stops [[1,0],[0.6,0.6],[0,1]], direction=BOTTOM）
+      //   Mask     = 线性渐变色遮罩（#99000000@0 → #8f@0.15 → #66@0.5 → #40@0.65 → #26@0.75 → #12@0.85 → 透明@1）
+      //   maskExtraHeight = 32vp。
+      // ArkTS 公开等价原语：linearGradientBlur + linearGradient（同一 Rosen RadiusGradientBlurPara）。
+      // 真机实测：expandSafeArea 不会把模糊扩进状态栏，必须用负 y 让节点直接覆盖状态栏
+      // （绘制可越界，模糊滤镜随之覆盖该区域）；静止 opacity=0 全透明，滚动 10vp 内渐显。
       Column()
         .width('100%')
-        .height(this.getUIContext().px2vp(this.statusBarHeightPx))
+        .height(this.getUIContext().px2vp(this.statusBarHeightPx) + Index.TITLE_BAR_VP + 32)
         .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
+        .linearGradientBlur(16, {
+          fractionStops: [[1, 0], [0.6, 0.6], [0, 1]],
+          direction: GradientDirection.Bottom
+        })
         .linearGradient({
           angle: 180,
-          colors: [[$r('app.color.title_scrim'), 0.0], [$r('app.color.title_scrim_end'), 1.0]]
+          colors: [['#99000000', 0.0], ['#8F000000', 0.15], ['#66000000', 0.5], ['#40000000', 0.65],
+            ['#26000000', 0.75], ['#12000000', 0.85], [Color.Transparent, 1.0]]
         })
-        .opacity(this.topBandProgress)
-        .hitTestBehavior(HitTestMode.None)
-
-      // 内容区（标题栏）真实模糊带：完全位于父容器内，真机已验证生效。
-      Column()
-        .width('100%')
-        .height(this.getUIContext().px2vp(this.statusBarHeightPx) + 56)
-        .position({ x: 0, y: 0 })
-        .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-        .linearGradient({
-          angle: 180,
-          colors: [[$r('app.color.title_scrim'), 0.0], [Color.Transparent, 1.0]]
-        })
-        .opacity(this.topBandProgress)
-        .hitTestBehavior(HitTestMode.None)
-
-      // 标题栏下沿渐变过渡带：内容从标题栏下沿平滑淡出（原 HDS gradientMask 的视觉延伸）。
-      Column()
-        .width('100%')
-        .height(64)
-        .linearGradient({
-          angle: 180,
-          colors: [[$r('app.color.title_scrim_end'), 0.0], [Color.Transparent, 1.0]]
-        })
-        .position({ x: 0, y: 56 })
         .opacity(this.topBandProgress)
         .hitTestBehavior(HitTestMode.None)
 

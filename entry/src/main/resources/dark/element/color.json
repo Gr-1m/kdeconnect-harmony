@@ -115,14 +115,6 @@
     {
       "name": "dialog_mask",
       "value": "#99000000"
-    },
-    {
-      "name": "title_scrim",
-      "value": "#66111A36"
-    },
-    {
-      "name": "title_scrim_end",
-      "value": "#33111A36"
     }
   ]
 }
