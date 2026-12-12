@@ -59,6 +59,9 @@ impl Stack {
         };
         let udp = discovery::bind_udp(udp_port).map_err(|e| format!("udp init failed: {e}"))?;
         let shared = Shared::new(config, tls, bound_port);
+        if let Ok(clone) = udp.try_clone() {
+            shared.set_udp_socket(clone);
+        }
         // 在启动任何线程之前应用启动前回灌的信任/能力，避免开屏期竞态。
         for (device_id, pem) in trusted {
             shared.set_trusted(&device_id, &pem);
@@ -232,7 +235,43 @@ impl Stack {
         self.shared.send_to_device(device_id, packet_json)
     }
 
+    /// 手动连接（`connectToPeer`）：已知目标优先用 host→deviceId 缓存（持久化），
+    /// 否则 UDP 发现探针 + 明文兜底（旧对端）。
     pub fn connect_to_peer(&self, host: String, port: u16) -> bool {
+        let target = self
+            .shared
+            .device_for_host(&host)
+            .map(|id| (id, crate::types::PROTOCOL_VERSION));
+        self.connect_impl(host, port, target)
+    }
+
+    /// 显式目标连接（`connectToPeerTargeted`，KDE 26.12+ 连接包）；`target` 为空时退化为普通连接。
+    pub fn connect_to_peer_targeted(
+        &self,
+        host: String,
+        port: u16,
+        target_device_id: String,
+        target_protocol_version: i32,
+    ) -> bool {
+        if target_device_id.is_empty() {
+            self.shared.emit_error(
+                "",
+                crate::errors::BAD_PARAM,
+                "connectToPeerTargeted: targetDeviceId required",
+                "",
+                port,
+            );
+            return false;
+        }
+        let version = if target_protocol_version > 0 {
+            target_protocol_version
+        } else {
+            crate::types::PROTOCOL_VERSION
+        };
+        self.connect_impl(host, port, Some((target_device_id, version)))
+    }
+
+    fn connect_impl(&self, host: String, port: u16, target: Option<(String, i32)>) -> bool {
         if host.is_empty() {
             self.shared.emit_error(
                 "",
@@ -253,13 +292,21 @@ impl Stack {
                         guard_shared,
                         "port-probe",
                         || {},
-                        move || probe_then_dial(shared, host),
+                        move || probe_then_dial(shared, host, target),
                     )
                 })
                 .ok();
             return true;
         }
-        connection::spawn_outgoing(&self.shared, host, port)
+        // 已知目标 ⇒ 发 26.12 连接包；否则先 UDP 发现探针（触发对端回拨），
+        // 同时保留明文 TCP 拨号兼容旧对端。
+        if let Some(target) = target {
+            return connection::spawn_outgoing(&self.shared, host, port, Some(target));
+        }
+        if (crate::types::TCP_PORT_MIN..=crate::types::TCP_PORT_MAX).contains(&port) {
+            spawn_udp_discovery_probe(self.shared.clone(), host.clone());
+        }
+        connection::spawn_outgoing(&self.shared, host, port, None)
     }
 
     pub fn disconnect(&self, device_id: &str) {
@@ -510,6 +557,16 @@ fn discovery_loop(shared: Arc<Shared>, udp: UdpSocket) {
                     host,
                     info.tcp_port
                 );
+                // 发现回拨（MSG287 N2 / KDE 语义）：无活跃链路时主动建链，
+                // 否则已建链一侧静默 ⇒ 新启动的对端永远发现不了我们。
+                shared.remember_host_device(&host, &info.device_id);
+                if shared.should_dial_discovered(&info.device_id, now) {
+                    spawn_discovery_dial(
+                        shared.clone(),
+                        host,
+                        (info.device_id.clone(), info.protocol_version),
+                    );
+                }
             }
             None => discovery::sleep_poll(),
         }
@@ -569,7 +626,44 @@ fn timer_loop(shared: Arc<Shared>, udp: UdpSocket, udp_port: u16) {
     }
 }
 
-fn probe_then_dial(shared: Arc<Shared>, host: String) {
+/// 未知目标（按 IP 手动连接）：单播一份 identity 到对端发现端口，促使对端按 KDE 语义主动回拨。
+/// 26.12.0 起桌面不再接受明文 identity 首包，这是「按 IP 首次连接」的主路径。
+fn spawn_udp_discovery_probe(shared: Arc<Shared>, host: String) {
+    let _ = std::thread::Builder::new()
+        .name(format!("kdc-udp-probe-{host}"))
+        .spawn(move || {
+            if !shared.send_udp_identity(&host, crate::types::UDP_PORT) {
+                // 兜底：主 socket 未登记（异常路径）时用临时 socket。
+                if let Ok(udp) = discovery::bind_udp(0) {
+                    let _ = udp.send_to(
+                        shared.identity_frame().as_bytes(),
+                        (host.as_str(), crate::types::UDP_PORT),
+                    );
+                }
+            }
+            logi!(
+                "udp discovery probe sent to {host}:{}",
+                crate::types::UDP_PORT
+            );
+        });
+}
+
+/// 发现回拨：新线程里探测端口并建链（与 `connectToPeer` 同路径，含 panic 隔离）。
+fn spawn_discovery_dial(shared: Arc<Shared>, host: String, target_device: (String, i32)) {
+    let _ = std::thread::Builder::new()
+        .name(format!("kdc-discovery-dial-{host}"))
+        .spawn(move || {
+            let guard_shared = shared.clone();
+            crate::panic_guard::guard(
+                guard_shared,
+                "discovery-dial",
+                || {},
+                move || probe_then_dial(shared, host, Some(target_device)),
+            )
+        });
+}
+
+fn probe_then_dial(shared: Arc<Shared>, host: String, target_device: Option<(String, i32)>) {
     let min = if shared.config.port_probe_min != 0 {
         shared.config.port_probe_min
     } else {
@@ -602,7 +696,7 @@ fn probe_then_dial(shared: Arc<Shared>, host: String) {
         return;
     }
     logi!("port resolved for {host}: {port}");
-    connection::spawn_outgoing(&shared, host, port);
+    connection::spawn_outgoing(&shared, host, port, target_device);
 }
 
 static CURRENT: LazyLock<Mutex<Option<Arc<Stack>>>> = LazyLock::new(|| Mutex::new(None));

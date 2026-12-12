@@ -5,6 +5,7 @@
 //! 覆盖：TLS 角色（拨号方=server / 被拨方=client）、明文+加密 identity、
 //! `connected`、`pairingRequest`、packetReceived、信任证书、双向 payload 与 settle。
 
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1642,4 +1643,203 @@ fn network_changed_rebroadcasts_presence() {
 
     a.stop();
     b.stop();
+}
+
+/// MSG287 N2：发现回拨——已建链（A↔C）时不重播，但收到新对端 B 的 identity 必须回拨建链；
+/// 已建链设备（C）的 identity 不得触发重复建链。
+#[test]
+fn discovery_dialback_connects_new_peer_without_touching_existing_link() {
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (a, c, a_id, c_id, events) = paired_pair(
+        'o',
+        't',
+        18144,
+        18145,
+        19244,
+        19245,
+        "/tmp/kdc-rust-e2e-disc-a",
+        "/tmp/kdc-rust-e2e-disc-c",
+    );
+    let b = Stack::start(config(
+        'A',
+        "disc-b",
+        18146,
+        19246,
+        "/tmp/kdc-rust-e2e-disc-b",
+    ))
+    .expect("start b");
+    let b_id = device_id('A');
+
+    // 把 B 的 identity 单播给 A 的发现端口（等价于 B 启动广播被 A 收到；B 自己的广播发往 19246，
+    // A 不会从该路径收到，故本用例只验证「收到 identity ⇒ 回拨」）。
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("udp sender");
+    sock.send_to(b.shared.identity_frame().as_bytes(), ("127.0.0.1", 19244))
+        .expect("send identity");
+
+    assert!(
+        events
+            .wait(Duration::from_secs(10), |e| {
+                e.event_type == EventType::Connected && e.device_id == b_id
+            })
+            .is_some(),
+        "A 收到 B 的 identity 后应回拨并建链"
+    );
+    assert!(
+        events
+            .wait(Duration::from_millis(500), |e| {
+                e.event_type == EventType::Disconnected && e.device_id == c_id
+            })
+            .is_none(),
+        "回拨新对端不得打断已有链路（A↔C）"
+    );
+    assert!(
+        a.shared.linked_devices().iter().any(|id| id == &c_id)
+            && a.shared.linked_devices().iter().any(|id| id == &b_id),
+        "A 应同时保有 C 与 B 两条链路: {:?}",
+        a.shared.linked_devices()
+    );
+
+    // 已建链设备的 identity 再到达 ⇒ 不回拨（连接数不变）。
+    let before = a.shared.conns.lock().map(|m| m.len()).unwrap_or(0);
+    sock.send_to(c.shared.identity_frame().as_bytes(), ("127.0.0.1", 19244))
+        .expect("send identity of linked peer");
+    std::thread::sleep(Duration::from_millis(700));
+    let after = a.shared.conns.lock().map(|m| m.len()).unwrap_or(0);
+    assert_eq!(after, before, "已建链设备不得触发重复建链");
+
+    a.stop();
+    b.stop();
+    c.stop();
+    let _ = a_id;
+}
+
+/// KDE 26.12+：已知目标（发现回拨路径）的首包必须是连接包（含 targetDeviceId），
+/// 否则桌面 `isValidConnectionPacket` 失败并直接 abort（Invalid connection packet received）。
+#[test]
+fn discovery_dialback_first_packet_is_connection_packet() {
+    let _sink_guard = KIND_SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().unwrap().port();
+    let a = Stack::start(config(
+        'B',
+        "conn-pkt",
+        18147,
+        19247,
+        "/tmp/kdc-rust-e2e-connpkt",
+    ))
+    .expect("start a");
+
+    let fake_id = "C".repeat(32);
+    let fake = kdc_native::packet::build_identity(&fake_id, "fake", "phone", port, &[], &[]);
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("udp");
+    udp.send_to(fake.as_bytes(), ("127.0.0.1", 19247))
+        .expect("send identity");
+
+    // probe_then_dial 会先用 connect-and-close 探测端口 ⇒ 跳过无数据的探测连接，等真正的拨号。
+    listener.set_nonblocking(false).ok();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut line = String::new();
+    while Instant::now() < deadline && line.is_empty() {
+        let (mut sock, _) = listener.accept().expect("A 应回拨（连接包）");
+        sock.set_read_timeout(Some(Duration::from_millis(800))).ok();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !buf.contains(&b'\n') {
+            match sock.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        line = String::from_utf8_lossy(&buf).to_string();
+    }
+    assert!(
+        line.contains(&format!("\"targetDeviceId\":\"{fake_id}\"")),
+        "首包必须是连接包（含 targetDeviceId）: {line}"
+    );
+    assert!(
+        line.contains("\"targetProtocolVersion\":8"),
+        "连接包需带 targetProtocolVersion: {line}"
+    );
+    a.stop();
+}
+
+/// 手动按 IP 且调用方已知 deviceId（记忆设备/重连）⇒ 首包即连接包。
+#[test]
+fn manual_connect_with_known_target_sends_connection_packet() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().unwrap().port();
+    let a = Stack::start(config(
+        'D',
+        "conn-target",
+        18148,
+        19248,
+        "/tmp/kdc-rust-e2e-conn-target",
+    ))
+    .expect("start a");
+    let fake_id = "E".repeat(32);
+    assert!(a.connect_to_peer_targeted("127.0.0.1".to_owned(), port, fake_id.clone(), 8));
+    let (mut sock, _) = listener.accept().expect("A 应发起连接");
+    sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !buf.contains(&b'\n') {
+        let n = sock.read(&mut chunk).expect("read first packet");
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let line = String::from_utf8_lossy(&buf);
+    assert!(
+        line.contains(&format!("\"targetDeviceId\":\"{fake_id}\"")),
+        "显式已知目标必须发连接包: {line}"
+    );
+    a.stop();
+}
+
+/// port==0 的探测路径（probe_then_dial）也必须携带显式目标字段。
+#[test]
+fn targeted_connect_probe_path_sends_connection_packet() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:1761").expect("1761 应空闲");
+    let a = Stack::start(config(
+        'F',
+        "conn-probe",
+        18149,
+        19249,
+        "/tmp/kdc-rust-e2e-conn-probe",
+    ))
+    .expect("start a");
+    let fake_id = "G".repeat(32);
+    // 探测路径按端口缓存/1716 起扫描；先登记缓存，确保拨到本用例的监听端口（避免扫到宿主桌面 1716）。
+    a.shared.remember_port("127.0.0.1", 1761);
+    assert!(a.connect_to_peer_targeted("127.0.0.1".to_owned(), 0, fake_id.clone(), 8));
+    listener.set_nonblocking(true).ok();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut line = String::new();
+    while Instant::now() < deadline && line.is_empty() {
+        let mut sock = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        sock.set_read_timeout(Some(Duration::from_millis(800))).ok();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !buf.contains(&b'\n') {
+            match sock.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        line = String::from_utf8_lossy(&buf).to_string();
+    }
+    assert!(
+        line.contains(&format!("\"targetDeviceId\":\"{fake_id}\"")),
+        "探测路径首包必须是连接包: {line}"
+    );
+    a.stop();
 }

@@ -261,6 +261,20 @@ pub fn send_packet(device_id: String, packet_json: String) -> bool {
 }
 
 #[napi]
+pub fn connect_to_peer_targeted(
+    host: String,
+    port: u16,
+    target_device_id: String,
+    target_protocol_version: i32,
+) -> bool {
+    if let Some(stack) = stack::current() {
+        stack.connect_to_peer_targeted(host, port, target_device_id, target_protocol_version)
+    } else {
+        not_started("connectToPeerTargeted")
+    }
+}
+
+#[napi]
 pub fn disconnect(device_id: String) {
     if let Some(stack) = stack::current() {
         stack.disconnect(&device_id);

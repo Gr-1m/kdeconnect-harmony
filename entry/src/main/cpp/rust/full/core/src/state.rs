@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -90,6 +91,12 @@ pub struct Shared {
     pub last_seen: Mutex<HashMap<String, Instant>>,
     /// host → 验证过的对端 TCP 端口（UDP identity / 出向建链成功才写）。
     pub port_cache: Mutex<HashMap<String, u16>>,
+    /// deviceId → 上次「发现回拨」时间（限速，防握手期重复拨号 / 广播风暴）。
+    pub last_dial: Mutex<HashMap<String, Instant>>,
+    /// host → deviceId（发现/建链时学习；已知目标拨号才能发 26.12 连接包）。
+    pub host_device: Mutex<HashMap<String, String>>,
+    /// 主发现 socket 的克隆（手动按 IP 探针必须复用，回复才能进入发现循环）。
+    pub udp_socket: Mutex<Option<UdpSocket>>,
     pub jobs: Mutex<HashMap<u64, Arc<PayloadJob>>>,
     /// 接收模式（`setAcceptMode`）：spool（默认）或 offer（先派 kind 11 待决）。
     pub accept_mode: AtomicU8,
@@ -110,7 +117,7 @@ impl Shared {
         let initial_device_name = config.device_name.clone();
         // 先按持久化文件抬高 transferId 分配器（需借 config.spool_dir，必须在 config 被移动前）。
         seed_transfer_id(&config.spool_dir);
-        Arc::new(Self {
+        let shared = Arc::new(Self {
             config,
             tls,
             bound_tcp_port: AtomicU16::new(bound_tcp_port),
@@ -129,6 +136,9 @@ impl Shared {
             last_accept: Mutex::new(HashMap::new()),
             last_seen: Mutex::new(HashMap::new()),
             port_cache: Mutex::new(HashMap::new()),
+            last_dial: Mutex::new(HashMap::new()),
+            host_device: Mutex::new(HashMap::new()),
+            udp_socket: Mutex::new(None),
             jobs: Mutex::new(HashMap::new()),
             accept_mode: AtomicU8::new(payload::ACCEPT_MODE_SPOOL),
             auto_accept_sec: AtomicU64::new(payload::DEFAULT_AUTO_ACCEPT_SEC),
@@ -137,7 +147,9 @@ impl Shared {
             next_conn_id: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
             force_broadcast: AtomicBool::new(false),
-        })
+        });
+        shared.load_host_devices();
+        shared
     }
 
     /// 本机对外显示名（锁失败 ⇒ 取被投毒值；空 ⇒ 回退启动配置）。
@@ -304,6 +316,127 @@ impl Shared {
         map.values()
             .filter(|c| c.device_id().is_none_or(|id| id.is_empty()))
             .count()
+    }
+
+    /// 登记主发现 socket 的克隆（供手动按 IP 探针复用，NAT 下回复必须回到发现循环）。
+    pub fn set_udp_socket(&self, udp: UdpSocket) {
+        if let Ok(mut slot) = self.udp_socket.lock() {
+            *slot = Some(udp);
+        }
+    }
+
+    /// 通过主发现 socket 单播一份 identity（无主 socket 时返回 false）。
+    pub fn send_udp_identity(&self, host: &str, port: u16) -> bool {
+        let Ok(guard) = self.udp_socket.lock() else {
+            return false;
+        };
+        let Some(udp) = guard.as_ref() else {
+            return false;
+        };
+        udp.send_to(self.identity_frame().as_bytes(), (host, port))
+            .is_ok()
+    }
+
+    fn host_devices_path(&self) -> Option<PathBuf> {
+        if self.config.spool_dir.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(&self.config.spool_dir).join("host_devices.json"))
+    }
+
+    /// 启动时回灌 host → deviceId（手动按 IP 连接时才能发 26.12 连接包）。
+    fn load_host_devices(&self) {
+        let Some(path) = self.host_devices_path() else {
+            return;
+        };
+        let Ok(text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&text) else {
+            crate::logw!("host_devices: invalid json ({})", path.display());
+            return;
+        };
+        if let Ok(mut slot) = self.host_device.lock() {
+            for (host, id) in map {
+                if !host.is_empty() && !id.is_empty() {
+                    slot.insert(host, id);
+                }
+            }
+        }
+    }
+
+    fn save_host_devices(&self) {
+        let Some(path) = self.host_devices_path() else {
+            return;
+        };
+        let map = self
+            .host_device
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let Ok(text) = serde_json::to_string(&map) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+
+    /// 学习 host → deviceId（UDP identity / 明文/加密 identity 落定后调用）。
+    pub fn remember_host_device(&self, host: &str, device_id: &str) {
+        if host.is_empty() || device_id.is_empty() {
+            return;
+        }
+        let changed = if let Ok(mut map) = self.host_device.lock() {
+            let changed = map.get(host).map(|id| id != device_id).unwrap_or(true);
+            map.insert(host.to_owned(), device_id.to_owned());
+            if map.len() > 256 {
+                map.retain(|_, id| !id.is_empty());
+            }
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.save_host_devices();
+        }
+    }
+
+    /// 已知目标（同 host 上次看到的 deviceId）⇒ 可发 26.12 连接包。
+    pub fn device_for_host(&self, host: &str) -> Option<String> {
+        self.host_device.lock().ok()?.get(host).cloned()
+    }
+
+    /// 发现回拨判定：自身/已有活跃链路 ⇒ 不回拨；同设备 10s 内只拨一次。
+    ///
+    /// 语义对齐 KDE 桌面/Android `LanLinkProvider`：收到 UDP identity 即建链
+    /// （否则已建链一侧静默时，新启动的对端永远发现不了我们——MSG287 G1）。
+    pub fn should_dial_discovered(&self, device_id: &str, now: Instant) -> bool {
+        if device_id.is_empty() || device_id == self.config.device_id {
+            return false;
+        }
+        if self.linked_devices().iter().any(|id| id == device_id) {
+            return false;
+        }
+        let Ok(mut dialed) = self.last_dial.lock() else {
+            return false;
+        };
+        if let Some(at) = dialed.get(device_id) {
+            if now.duration_since(*at).as_millis()
+                < u128::from(crate::types::DISCOVERY_DIAL_INTERVAL_MS)
+            {
+                return false;
+            }
+        }
+        dialed.insert(device_id.to_owned(), now);
+        if dialed.len() > 256 {
+            dialed.retain(|_, at| now.duration_since(*at).as_millis() < 600_000);
+        }
+        true
     }
 
     pub fn linked_devices(&self) -> Vec<String> {
@@ -611,6 +744,7 @@ mod tests {
     use super::*;
     use crate::cert_gen;
     use crate::tls;
+    use std::time::Duration;
 
     const DEVICE_ID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -634,6 +768,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn discovery_dialback_is_rate_limited_and_skips_self() {
+        let dir = tmp_dir("dialback");
+        let shared = Shared::new(config_with_spool(&dir.to_string_lossy()), ctx(), 0);
+        let peer = "b".repeat(32);
+        let t0 = Instant::now();
+        assert!(!shared.should_dial_discovered(DEVICE_ID, t0), "自身不回拨");
+        assert!(!shared.should_dial_discovered("", t0), "空 id 不回拨");
+        assert!(shared.should_dial_discovered(&peer, t0), "首次应回拨");
+        assert!(
+            !shared.should_dial_discovered(&peer, t0 + Duration::from_millis(1)),
+            "限速窗口内不得重复回拨"
+        );
+        assert!(
+            shared.should_dial_discovered(
+                &peer,
+                t0 + Duration::from_millis(crate::types::DISCOVERY_DIAL_INTERVAL_MS + 1)
+            ),
+            "窗口过后允许重试"
+        );
+    }
+
+    #[test]
+    fn host_device_mapping_persists_across_restart() {
+        let dir = tmp_dir("hostdev");
+        let spool = dir.to_string_lossy().to_string();
+        let peer = "b".repeat(32);
+        {
+            let shared = Shared::new(config_with_spool(&spool), ctx(), 0);
+            assert_eq!(shared.device_for_host("192.168.3.4"), None);
+            shared.remember_host_device("192.168.3.4", &peer);
+        }
+        let shared = Shared::new(config_with_spool(&spool), ctx(), 0);
+        assert_eq!(
+            shared.device_for_host("192.168.3.4"),
+            Some(peer),
+            "host→deviceId 必须跨重启保留（26.12 连接包依赖）"
+        );
     }
 
     #[test]

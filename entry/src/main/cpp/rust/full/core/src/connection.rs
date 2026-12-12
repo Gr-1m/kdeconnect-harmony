@@ -65,6 +65,8 @@ pub struct ConnHandle {
     pub shutdown: AtomicBool,
     /// 用于跨线程 shutdown（`TcpStream` 的 clone 共享同一 fd；`shutdown` 影响底层 socket）。
     stream: Mutex<Option<TcpStream>>,
+    /// 出站目标 `(deviceId, protocolVersion)`（已知时首包发 26.12 连接包；入向为 None）。
+    pub target_device: Option<(String, i32)>,
 }
 
 impl ConnHandle {
@@ -94,6 +96,7 @@ impl ConnHandle {
             tx_bytes: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             stream: Mutex::new(stream.try_clone().ok()),
+            target_device: None,
         }
     }
 
@@ -344,6 +347,7 @@ fn incoming_inner(
         state.protocol_version = info.protocol_version;
     }
     shared.remember_port(&handle.host, info.tcp_port);
+    shared.remember_host_device(&handle.host, &info.device_id);
     if info.protocol_version != PROTOCOL_VERSION {
         // 不致命（保持互操作），但留痕：KDE 三端当前均为 8。
         logw!(
@@ -427,10 +431,23 @@ fn outgoing_inner(
     stream.set_read_timeout(Some(Duration::from_millis(TLS_HANDSHAKE_POLL_MS)))?;
     stream.set_write_timeout(Some(Duration::from_millis(2000)))?;
 
-    // 拨号方先发明文 identity，再起 TLS server 握手。
-    stream.write_all(shared.identity_frame().as_bytes())?;
+    // 拨号方先发首包，再起 TLS server 握手。
+    // 26.12.0 起对端要求 `isValidConnectionPacket`（合法 targetDeviceId），已知目标必须发连接包；
+    // 未知道目标保持明文 identity（兼容旧对端 / 本仓旧实现）。
+    let first = match handle.target_device.as_ref() {
+        Some((target, protocol_version)) => {
+            crate::packet::build_connection(&shared.identity_frame(), target, *protocol_version)
+        }
+        None => shared.identity_frame(),
+    };
+    stream.write_all(first.as_bytes())?;
     logi!(
-        "outgoing plain identity sent to {}:{}",
+        "outgoing {} sent to {}:{}",
+        if handle.target_device.is_some() {
+            "connection packet"
+        } else {
+            "plain identity"
+        },
         handle.host,
         handle.port
     );
@@ -467,6 +484,10 @@ fn outgoing_inner(
             crate::cert_ext::cert_pem_from_der(&state.peer_cert_der)
         };
         state.peer_cn = cn;
+        // 与入向对称：TLS 完成后链路即为加密态。缺这一步 ⇒ `linked_devices()` 永远为空
+        // （出向建链不可见）⇒ 已建链仍周期广播（对端收到会重建链路）、存活设备被误报 DeviceLost、
+        // 发现回拨无法识别已有链路（MSG287 N2 依赖）。
+        state.state = ConnectionState::Encrypted;
     }
 
     let mut pending = Vec::new();
@@ -780,6 +801,7 @@ fn handle_frame(shared: &Arc<Shared>, handle: &Arc<ConnHandle>, frame: &[u8]) ->
                     let state = handle.state.lock().map_err(|_| ())?;
                     state.peer_cert_pem.clone()
                 });
+                shared.remember_host_device(&handle.host, &info.device_id);
                 // 先登记新链路，再关闭同设备旧链路（顺序不可颠倒）。
                 shared.bind_device(&info.device_id, handle.id);
                 for stale in shared.conns_with_device(&info.device_id) {
@@ -997,7 +1019,12 @@ pub fn spawn_incoming(shared: &Arc<Shared>, stream: TcpStream) -> bool {
 }
 
 /// 由 NAPI 线程/栈调用：构造并登记一条出向连接。
-pub fn spawn_outgoing(shared: &Arc<Shared>, host: String, port: u16) -> bool {
+pub fn spawn_outgoing(
+    shared: &Arc<Shared>,
+    host: String,
+    port: u16,
+    target_device: Option<(String, i32)>,
+) -> bool {
     // 真正连接在 run_outgoing 内做；stream 建立后由 `set_stream` 补登记（供跨线程 shutdown）。
     let (tx, rx) = std::sync::mpsc::channel();
     let id = shared.alloc_conn_id();
@@ -1015,6 +1042,7 @@ pub fn spawn_outgoing(shared: &Arc<Shared>, host: String, port: u16) -> bool {
         tx_bytes: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
         stream: Mutex::new(None),
+        target_device,
     });
     shared.register_conn(handle.clone());
     let shared2 = shared.clone();

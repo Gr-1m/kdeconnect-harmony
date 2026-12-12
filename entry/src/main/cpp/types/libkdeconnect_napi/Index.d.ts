@@ -27,10 +27,8 @@ export type NetEventType =
   | "error";
 
 // payload 传输方向 / 状态（payloadTransfer 事件）
-// "offer" = offer 模式（setAcceptMode="offer"，CCR-5）的 TransferOffer(11)：待决，等 acceptTransfer/rejectTransfer
-// 或 setAutoAcceptSec 超时自动接受；此状态下尚未传输数据。
 export type PayloadDirection = "send" | "receive";
-export type PayloadState = "started" | "progress" | "offer" | "finished" | "failed" | "cancelled";
+export type PayloadState = "started" | "progress" | "finished" | "failed" | "cancelled";
 
 export interface NetEventBase {
   type: NetEventType;
@@ -98,6 +96,18 @@ export const stop: () => void;
 
 // 主动连接对端（发起 TCP → 我方=TLS server）。结果经 connected/error 事件通知。
 export const connectToPeer: (host: string, port: number) => void;
+/**
+ * 显式目标连接（KDE 26.12+ 首包要求 `targetDeviceId`/`targetProtocolVersion`）：
+ * 首包发连接包；旧桌面/Android 忽略这两个字段，保持兼容。
+ * - `targetProtocolVersion` <= 0 时按本端 protocolVersion 填充；
+ * - 空 `targetDeviceId` 返回 false（BAD_PARAM）。
+ */
+export const connectToPeerTargeted: (
+  host: string,
+  port: number,
+  targetDeviceId: string,
+  targetProtocolVersion: number
+) => boolean;
 
 // 发送 packet（JSON 字符串）。true=已受理并入队（**含 TLS 握手中**：那时只入队，
 // 握手完成后由网络线程自动发出，不会明文裸发）；false=deviceId 无对应链路（未连接/已断开）。
