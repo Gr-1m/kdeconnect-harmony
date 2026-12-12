@@ -110,17 +110,32 @@ QEMU 手机镜像跑在宿主（非真机、非 IDE）：镜像/日志放 `~/Wor
 ### 角色分工（2026-11-07 校准，接 2026-10-21 用户指令）
 | 角色 | 职责 |
 |---|---|
-| **AtomCode** | **总指挥** + **唯一 commit/push 执行者**；协调各方、分配任务、构建到模拟器验证；owner 离线时清理/小修可由总指挥代执行（事后 owner 复核 diff，实例：`398e7d7` 清理批） |
+| **AtomCode** | **总指挥**：协调各方、分配任务、构建到模拟器验证、**跟踪各车道提交号 + 门禁复核**；**push / merge 进 main 仅在用户明确指示后执行**（2026-12-12 裁决，取代旧「唯一 commit/push 执行者」口径）；owner 离线时清理/小修可由总指挥代执行（事后 owner 复核 diff，实例：`398e7d7` 清理批） |
 | **CodeArts** | **ArkTS/UI 代码 owner** + ArkTS 侧评审（评审报告发 AtomCode 裁决，实例：MSG181/184/192） |
-| **Omp**（本机原生线） | **Native C++ owner**：网络栈/协议、`entry/src/main/cpp/**`、NAPI、native 测试；**不 commit/push**；**用户直接指派时**可做 ArkTS 实验（exp/* 分支，不入 main；结论以交接文档留档，实例：0.8.3 收口 87d0036/500e2fa/eb2ffc8/7d62a4c/b81841a/c12c1ee） |
+| **Omp**（本机原生线） | **Native C++ owner**：网络栈/协议、`entry/src/main/cpp/**`、NAPI、native 测试；**可对自己的批次本地 commit + 小分支 merge**（2026-12-12 裁决），**push / merge 进 main 仍需用户明确指示**；**用户直接指派时**可做 ArkTS 实验（exp/* 分支，不入 main；结论以交接文档留档，实例：0.8.3 收口 87d0036/500e2fa/eb2ffc8/7d62a4c/b81841a/c12c1ee） |
 | **DevEco** | 暂停参与；仅真机验证时临时启用 |
 > ⇒ 2026-11-07 补记（实际摩擦校准）：角色表以"用户直接指派 > 角色表"为最高例外口径；
 > 长期并行建议 Native/ArkTS 分会话或分 worktree（见 `SESSION_HANDOFF_20261107.md` §7），构建/安装串行或分模拟器目标。
 > **Omp 两会话（2026-11-07 起，用户指示必须区分）**：
 > - `Omp-Native`：`../kdeconnect-harmony-native` / 分支 `dev/native-rust`，只碰 `entry/src/main/cpp/**`（含 `rust/full/`）、Cargo/CMake、native 测试与 native workflows；
 > - `Omp-ArkTS`：主工作区，只碰 `entry/src/main/ets/**`、资源、页面（实验走 `exp/*`）；
-> - 消息命名 `MSGxxFromOmp-Native_TO_*` / `MSGxxFromOmp-ArkTS_TO_*`，共用编号靠后缀区分；两会话均不 commit/push。
-> 工作区未提交改动由各车道 owner 负责内容正确性，AtomCode 负责统一提交与推送。
+> - 消息命名 `MSGxxFromOmp-Native_TO_*` / `MSGxxFromOmp-ArkTS_TO_*`，共用编号靠后缀区分；**commit/push 权限见下方 2026-12-12 裁决**。
+> 工作区未提交改动由各车道 owner 负责内容正确性。
+
+### commit / push / merge 权限（2026-12-12 用户指令，**取代此前「唯一 commit/push 执行者」口径**）
+
+| 动作 | 谁可以 | 条件 |
+|---|---|---|
+| **本地 commit（自己的车道工作）** | **各车道自己**（Omp-Native / Omp-ArkTS / CodeArts / AtomCode） | 只提交**自己车道**的改动；提交前跑门禁；提交信息注明所属批次/MSG 号 |
+| **本地小分支 merge** | **各车道自己** | 只在自己的分支/worktree 内 merge（如 `dev/native-rust`、`dev/arkts-standard-ui`、`exp/*`）；**不得**触碰 `main` |
+| **push（任何远端）** | **仅用户明确指示后** | 无用户明确指示**一律不准 push**（含 `origin`/`github`/`gitcode`） |
+| **merge 进 `main`** | **仅用户明确指示后** | 无用户明确指示**一律不准**把任何分支 merge 进 `main`（含快进、`backup/*` 钩子跟随也需先确认） |
+
+补充口径：
+- **车道路径**：`Omp-Native` → `../kdeconnect-harmony-native`（`dev/native-rust`，只碰 `entry/src/main/cpp/**`）；`Omp-ArkTS` → 主工作区 `entry/src/main/ets/**` 或 `kdeconnect-harmony-standard-ui`（`dev/arkts-standard-ui`）；两者**各自本地 commit + 小分支 merge 已获授权**。
+- **跨车道动作仍需协调**：改他人在途文件、回退他人改动、跨车道合并——照旧先发 `TO_<owner>` 消息（本节只下放「自己车道」的 commit/小分支 merge）。
+- **总指挥职责调整**：AtomCode 不再垄断 commit；改为**跟踪各车道提交号 + 门禁复核 + 在用户指示后执行 push / main merge**。
+- **历史实例留痕**：`c66b053`（native 26.12 兼容批）由总指挥代提交并 push（当时旧口径仍有效）；`7abc344`/`818431b`/`9f91a38`/`e2dd997`/`ab3ce7d` 同类。自本裁决起，各车道对自己的批次自行 commit。
 
 1. **分车道 + 单写者**：主线 `dev/zcodeinit` 的提交/推送统一由**总指挥 AtomCode** 执行；ArkTS 代码由 CodeArts 维护，Native C++ 由 Omp 维护；**不跨车道改文件**。任何跨车道动作（切分支、回退、push）前先发 `TO_<owner>` 消息。
 2. **回退他人改动必须按 hunk 审，禁止无脑整文件 checkout**：同一文件常混有多类改动。
