@@ -98,7 +98,6 @@ export const stop: () => void;
 
 // 主动连接对端（发起 TCP → 我方=TLS server）。结果经 connected/error 事件通知。
 export const connectToPeer: (host: string, port: number) => void;
-
 /**
  * 显式目标连接（KDE 26.12+ 首包要求 `targetDeviceId`/`targetProtocolVersion`）：
  * 首包发连接包；旧桌面/Android 忽略这两个字段，保持兼容。
