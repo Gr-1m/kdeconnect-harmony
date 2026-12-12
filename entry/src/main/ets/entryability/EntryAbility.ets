@@ -13,7 +13,10 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { systemShare } from '@kit.ShareKit';
 import { fileIo } from '@kit.CoreFileKit';
 // S1：分享意图的纯逻辑（零 Kit；宿主可测）
-import { buildShareIntent, ShareIntent, SharedRecordLike } from '../common/ShareIntent';
+import {
+  alignCopiedShareFiles, buildShareIntent, extOfUri, shareTextsCopy, ShareCopyPair, ShareIntent,
+  SharedRecordLike
+} from '../common/ShareIntent';
 import { BusinessError } from '@kit.BasicServicesKit';
 // KI-1 ②：停栈迁到本 Ability（页面 aboutToDisappear 不再停栈）。
 
@@ -75,45 +78,46 @@ export default class EntryAbility extends UIAbility {
         likes.push(like);
       }
       const plan: ShareIntent = buildShareIntent(likes);
-      const texts: string[] = plan.texts;
-      const files: string[] = [];
+      // 文本/文件分类与超限判定**只由 buildShareIntent 负责**（本函数不再重做，P0-1/P1-2 根因）。
+      // P0-1：显式拷贝，后续任何 mutate 都不得回写 plan.texts。
+      const texts: string[] = shareTextsCopy(plan);
       const dir: string = `${this.context.cacheDir}/share`;
       try {
         fileIo.mkdirSync(dir);
       } catch (e) {
         // 已存在即可
       }
-      let index: number = 0;
+      // S0 取证：逐条记录真实字段（只打日志，不做任何分类/收集）
+      let recordIndex: number = 0;
       for (const r of records) {
-        index++;
-        // S0 取证：逐条记录真实字段（uri/content/utd/title/label/description）
+        recordIndex++;
         hilog.info(0x0000, 'KDC-Share',
           'rec#%{public}d utd=%{public}s uri=%{public}s content=%{public}s title=%{public}s label=%{public}s',
-          index, r.utd, r.uri ?? '-', (r.content ?? '-').substring(0, 40), r.title ?? '-', r.label ?? '-');
-        if (r.content !== undefined && r.content.length > 0 && (r.uri === undefined || r.uri.length === 0)) {
-          texts.push(r.content);
-          continue;
-        }
-        if (r.uri !== undefined && r.uri.length > 0) {
-          const ext: string = r.uri.includes('.') ? r.uri.substring(r.uri.lastIndexOf('.')) : '';
-          const dest: string = `${dir}/share_${Date.now()}_${index}${ext}`;
-          // 显示名（发给对端的 filename）在 plan 里已按记录顺序算好；这里只保证沙箱名唯一
-          try {
-            // 分享方授予的临时 URI：立即复制（授权不跨 Ability/进程）
-            fileIo.copyFileSync(r.uri, dest);
-            const size: number = fileIo.statSync(dest).size;
-            hilog.info(0x0000, 'KDC-Share', 'copied ok size=%{public}d -> %{public}s', size, dest);
-            files.push(dest);
-          } catch (e) {
-            const err = e as BusinessError;
-            hilog.error(0x0000, 'KDC-Share', 'copy failed code=%{public}d msg=%{public}s uri=%{public}s',
-              err.code, err.message, r.uri);
-          }
+          recordIndex, r.utd, r.uri ?? '-', (r.content ?? '-').substring(0, 40), r.title ?? '-', r.label ?? '-');
+      }
+      // P1-2：只遍历 plan.files（已过滤超限）；P1-1：失败项以空串占位，随后与名字按下标对齐。
+      const copied: string[] = [];
+      const stamp: number = Date.now();
+      for (let i = 0; i < plan.files.length; i++) {
+        const uri: string = plan.files[i];
+        const dest: string = `${dir}/share_${stamp}_${i + 1}${extOfUri(uri)}`;
+        try {
+          // 分享方授予的临时 URI：立即复制（授权不跨 Ability/进程）
+          fileIo.copyFileSync(uri, dest);
+          const size: number = fileIo.statSync(dest).size;
+          hilog.info(0x0000, 'KDC-Share', 'copied ok size=%{public}d -> %{public}s', size, dest);
+          copied.push(dest);
+        } catch (err) {
+          const be = err as BusinessError;
+          hilog.error(0x0000, 'KDC-Share', 'copy failed code=%{public}d msg=%{public}s uri=%{public}s',
+            be.code, be.message, uri);
+          copied.push('');
         }
       }
+      const pair: ShareCopyPair = alignCopiedShareFiles(copied, plan.fileNames);
+      const files: string[] = pair.files;
+      const names: string[] = pair.fileNames;
       // S2：写意图（页面消费属 S3；此处只落 AppStorage，未接 UI 时也不丢数据）
-      // 显示名按 `plan.fileNames` 下标对齐（files 里此时是**沙箱路径**，名字来自 title/label/uri 清洗）
-      const names: string[] = plan.fileNames.slice(0, files.length);
       AppStorage.setOrCreate('pendingShareData',
         JSON.stringify({ texts: texts, files: files, fileNames: names }));
       hilog.info(0x0000, 'KDC-Share',

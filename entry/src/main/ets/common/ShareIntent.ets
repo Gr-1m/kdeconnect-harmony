@@ -128,6 +128,45 @@ export function buildShareIntent(records: SharedRecordLike[]): ShareIntent {
   return { kind: kind, texts: texts, files: files, fileNames: fileNames, dropped: dropped };
 }
 
+/** 复制结果与显示名（两者必须同序等长 = 不变量） */
+export interface ShareCopyPair {
+  files: string[];
+  fileNames: string[];
+}
+
+/**
+ * 文本副本：返回 `plan.texts` 的**显式拷贝**。
+ * 调用方（EntryAbility）不得把返回数组再 push 回 plan（P0-1：曾用引用赋值导致文本重复）。
+ */
+export function shareTextsCopy(plan: ShareIntent): string[] {
+  return plan.texts.slice();
+}
+
+/** URI 的扩展名（含点；无扩展名返回空串）。EntryAbility 复制沙箱文件时用。 */
+export function extOfUri(uri: string): string {
+  return extOf(uri);
+}
+
+/**
+ * 复制结果与显示名**按 plan 下标对齐**：
+ * `copied[i]` 为空串 = 该条复制失败 ⇒ 与 `displayNames[i]` 一起跳过。
+ * 不变量：返回 `files` 与 `fileNames` 等长且同序（P1-1：失败项不得让后续名字错位）。
+ */
+export function alignCopiedShareFiles(copied: string[], displayNames: string[]): ShareCopyPair {
+  const files: string[] = [];
+  const fileNames: string[] = [];
+  const count: number = Math.min(copied.length, displayNames.length);
+  for (let i = 0; i < count; i++) {
+    const path: string = copied[i];
+    if (path.length === 0) {
+      continue;
+    }
+    files.push(path);
+    fileNames.push(displayNames[i]);
+  }
+  return { files: files, fileNames: fileNames };
+}
+
 /** `AppStorage('pendingShareData')` 的载荷形状（EntryAbility 写、页面读） */
 export interface PendingSharePayload {
   texts?: string[];

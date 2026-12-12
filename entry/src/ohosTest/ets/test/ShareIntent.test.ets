@@ -4,7 +4,8 @@
 // S1 —— 系统分享意图纯逻辑回归（零 Kit ⇒ 宿主 bun 与设备 hypium 双跑）。
 import { describe, it, expect } from '@ohos/hypium';
 import {
-  MAX_SHARE_FILES, MAX_SHARE_TEXTS, SharedRecordLike, buildShareIntent, displayNameOf, parseShareIntent, ShareIntent
+  MAX_SHARE_FILES, MAX_SHARE_TEXTS, SharedRecordLike, ShareCopyPair, alignCopiedShareFiles, buildShareIntent,
+  displayNameOf, parseShareIntent, shareTextsCopy, ShareIntent
 } from '../../../main/ets/common/ShareIntent';
 
 function rec(utd: string, uri: string, content: string, title: string): SharedRecordLike {
@@ -79,6 +80,56 @@ export default function shareIntentTest(): void {
       expect(evil.includes('/')).assertFalse();
       expect(evil.includes('..')).assertFalse();
       expect(displayNameOf(rec('general.file', '', '', ''), 3).length > 0).assertTrue();   // 兜底名
+    });
+
+    // P0-1 回归：文本必须显式拷贝——调用方再 push 也不得回写 plan（曾因引用赋值导致文本重复）。
+    it('TestShareIntent_textsCopyDoesNotMutatePlan', 0, () => {
+      const plan: ShareIntent = buildShareIntent([rec('general.text', '', 'hello', '')]);
+      const texts: string[] = shareTextsCopy(plan);
+      texts.push('leak');
+      expect(plan.texts.length).assertEqual(1);
+      expect(plan.texts[0]).assertEqual('hello');
+      expect(texts.length).assertEqual(2);
+    });
+
+    // P1-1 回归：复制失败（空串占位）时，后续文件名不得前移错位；结果必须同序等长。
+    it('TestShareIntent_alignCopiedFilesKeepsNameAlignment', 0, () => {
+      const names: string[] = ['a.png', 'b.png', 'c.png'];
+      // 第 2 条复制失败
+      const pair: ShareCopyPair = alignCopiedShareFiles(['/cache/a', '', '/cache/c'], names);
+      expect(pair.files.length).assertEqual(2);
+      expect(pair.fileNames.length).assertEqual(2);
+      expect(pair.files[0]).assertEqual('/cache/a');
+      expect(pair.fileNames[0]).assertEqual('a.png');
+      expect(pair.files[1]).assertEqual('/cache/c');
+      expect(pair.fileNames[1]).assertEqual('c.png');   // 不能是 b.png
+      // 全部成功 / 全部失败
+      const all: ShareCopyPair = alignCopiedShareFiles(['/1', '/2'], ['1', '2']);
+      expect(all.fileNames.join(',')).assertEqual('1,2');
+      const none: ShareCopyPair = alignCopiedShareFiles(['', ''], ['1', '2']);
+      expect(none.files.length).assertEqual(0);
+      expect(none.fileNames.length).assertEqual(0);
+    });
+
+    // P1-2 回归：超限文件由 buildShareIntent 丢弃 ⇒ 复制阶段只遍历 plan.files（最多 MAX_SHARE_FILES 条）。
+    it('TestShareIntent_overLimitFilesNotCopied', 0, () => {
+      const records: SharedRecordLike[] = [];
+      for (let i = 0; i < MAX_SHARE_FILES + 1; i++) {
+        records.push(rec('general.file', `file:///a/f${i}.bin`, '', `f${i}.bin`));
+      }
+      const plan: ShareIntent = buildShareIntent(records);
+      expect(plan.files.length).assertEqual(MAX_SHARE_FILES);
+      expect(plan.fileNames.length).assertEqual(MAX_SHARE_FILES);
+      expect(plan.dropped.length).assertEqual(1);
+      expect(plan.dropped[0].includes('over limit')).assertTrue();
+      // 复制阶段只按 plan.files 走：模拟全部成功 ⇒ 数量与名字都等于上限
+      const copied: string[] = [];
+      for (let i = 0; i < plan.files.length; i++) {
+        copied.push(`/cache/s${i}`);
+      }
+      const pair: ShareCopyPair = alignCopiedShareFiles(copied, plan.fileNames);
+      expect(pair.files.length).assertEqual(MAX_SHARE_FILES);
+      expect(pair.fileNames.length).assertEqual(MAX_SHARE_FILES);
     });
 
     it('TestShareIntent_parseRoundTripAndBadJson', 0, () => {
