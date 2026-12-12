@@ -27,8 +27,10 @@ export type NetEventType =
   | "error";
 
 // payload 传输方向 / 状态（payloadTransfer 事件）
+// "offer" = offer 模式（setAcceptMode="offer"，CCR-5）的 TransferOffer(11)：待决，等 acceptTransfer/rejectTransfer
+// 或 setAutoAcceptSec 超时自动接受；此状态下尚未传输数据。
 export type PayloadDirection = "send" | "receive";
-export type PayloadState = "started" | "progress" | "finished" | "failed" | "cancelled";
+export type PayloadState = "started" | "progress" | "offer" | "finished" | "failed" | "cancelled";
 
 export interface NetEventBase {
   type: NetEventType;
