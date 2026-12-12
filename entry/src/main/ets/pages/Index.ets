@@ -2068,12 +2068,29 @@ struct Index {
       // 再替换为官方渐变模糊;方案对比见 devdocs/ARKTS_GUIDE.md。
       // 统一顶带：通知栏 + 标题栏作为整体做毛玻璃（上探到屏幕顶，覆盖 0..(状态栏+56vp)），
       // 顶浓底透；标题文字/按钮由上层 Navigation 覆盖层绘制，不受影响。
+      // 状态栏区遮罩：系统状态栏在内容区之外，标准 ArkUI 的背景模糊无法跨窗采样
+      // （真机实测：越界节点的 backgroundBlurStyle 不渲染），此处只能用渐变遮罩逼近。
+      Column()
+        .width('100%')
+        .height(this.getUIContext().px2vp(this.statusBarHeightPx))
+        .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
+        .linearGradient({
+          angle: 180,
+          colors: [[$r('app.color.title_scrim'), 0.0], [$r('app.color.title_scrim_end'), 1.0]]
+        })
+        .opacity(this.topBandProgress)
+        .hitTestBehavior(HitTestMode.None)
+
+      // 内容区（标题栏）真实模糊带：完全位于父容器内，真机已验证生效。
       Column()
         .width('100%')
         .height(this.getUIContext().px2vp(this.statusBarHeightPx) + 56)
-        .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
-        // HDS Mask 的标准 ArkUI 近似：模糊 + 顶浓底透；下沿硬边为已知代价（MSG292 §2.4）。
+        .position({ x: 0, y: 0 })
         .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
+        .linearGradient({
+          angle: 180,
+          colors: [[$r('app.color.title_scrim'), 0.0], [Color.Transparent, 1.0]]
+        })
         .opacity(this.topBandProgress)
         .hitTestBehavior(HitTestMode.None)
 
