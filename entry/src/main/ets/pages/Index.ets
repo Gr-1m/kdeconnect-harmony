@@ -8,6 +8,10 @@ import { EXPECTED_CONTRACT_VERSION, contractVersionOk } from '../common/Contract
 import { setEventLogSink } from '../common/EventKind';
 import { formatKcError } from '../common/KcError';
 import { fileLocationOf } from '../model/PayloadLogic';
+import {
+  HdsNavigation, HdsNavigationTitleMode, HdsNavigationTitleBarOptions, HdsNavigationBackgroundStyle,
+  ScrollEffectType, hdsMaterial
+} from '@kit.UIDesignKit';
 import { computeLayoutMode, toggleSideBar, LayoutMode, SideBarToggle } from '../common/LayoutLogic';
 import { resolveConnectTarget, ConnectTarget } from '../common/ConnectTarget';
 import { util } from '@kit.ArkTS';
@@ -86,6 +90,8 @@ interface TabDef {
 @Component
 struct Index {
   @State status: string = 'booting';
+  // HDS 顶带显影:0=静止全透明,1=完全显示(滚动 48vp 内完成;HDS 自身阈值较晚,故外层先显影)。
+  @State hdsBandOpacity: number = 0;
   // 通知/日志工具（阶段 3 批次 1 步骤 5c ⇒ common/NotificationHelper.ets）：日志缓冲与节流、
   // 提示文案映射全在模块里；页面只负责注入（resText/showToast/setNoticeKey/logTabVisible）与渲染。
   // logStore（@Observed）由页面转交给 LogsTab 的 @ObjectLink —— 写它只重建 LogsTab，不重建页面其余部分。
@@ -108,7 +114,6 @@ struct Index {
   // 并排侧栏模式：**仅横屏宽屏**（左侧栏常驻 30%）；竖屏（含平板竖屏）一律走汉堡 + 抽屉
   @State sideBySide: boolean = false;
   // 顶带(状态栏+标题栏)毛玻璃渐显进度:0=静止全透明,1=完全显示(由列表滚动偏移驱动)。
-  @State topBandProgress: number = 0;
   // S2 §3.5：接收文件自动保存开关。真源放在 AppStorage，供「文件页侧边栏」开关双向绑定；
   // 页面 @Watch 负责同步到控制器（运行时门控）并持久化到 Preferences。
   @StorageLink('autoSaveFiles') @Watch('onAutoSaveFilesChanged') autoSaveFiles: boolean = true;
@@ -874,9 +879,9 @@ struct Index {
   // 实测口径(ohemu,HarmonyOS 7.0 / API 26):列表在顶部时 `yOffset = -56`
   // (恰为 `contentStartOffset(56)` 的负值),滚动后转为正数 ⇒ 实际滚动距离 = y + 56。
   private static readonly TOP_INSET_VP: number = 56;
-  private static readonly TOP_BAND_RAMP_VP: number = 48;
+  private static readonly HDS_BAND_RAMP_VP: number = 48;
 
-  private updateTopBand(scroller: Scroller): void {
+  private updateHdsBand(scroller: Scroller): void {
     const baseline: number = -Index.TOP_INSET_VP;
     let y: number = baseline;
     try {
@@ -885,21 +890,9 @@ struct Index {
       y = baseline;
     }
     const moved: number = y - baseline;
-    const p: number = moved <= 0 ? 0 : Math.min(1, moved / Index.TOP_BAND_RAMP_VP);
-    if (Math.abs(p - this.topBandProgress) > 0.01) {
-      this.topBandProgress = p;
-    }
-  }
-
-  private refreshTopBand(): void {
-    if (this.currentTab === 0) {
-      this.updateTopBand(this.deviceScroller);
-    } else if (this.currentTab === 1) {
-      this.updateTopBand(this.filesScroller);
-    } else if (this.currentTab === 2) {
-      this.updateTopBand(this.settingsScroller);
-    } else {
-      this.updateTopBand(this.logsScroller);
+    const p: number = moved <= 0 ? 0 : Math.min(1, moved / Index.HDS_BAND_RAMP_VP);
+    if (Math.abs(p - this.hdsBandOpacity) > 0.01) {
+      this.hdsBandOpacity = p;
     }
   }
 
@@ -1644,6 +1637,61 @@ struct Index {
     return uiMaterial.ImmersiveStyle.ULTRA_THIN;
   }
 
+  // 顶带基准（MSG291 D2）：HDS 渐变模糊 + 标题栏沉浸材质。
+  // 标题文本/按钮仍由 56vp 标准 Navigation 覆盖层绘制（本层 title 置空、无 menu，避免重复）。
+  private hdsTitleBarOptions(): HdsNavigationTitleBarOptions {
+    const opts: HdsNavigationTitleBarOptions = {
+      avoidLayoutSafeArea: false,
+      enableComponentSafeArea: false,
+      padding: { start: LengthMetrics.vp(64) },
+      style: {
+        scrollEffectOpts: {
+          enableScrollEffect: true,
+          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
+        },
+        originalStyle: {
+          // 蒙版高度 = 标题栏高度 + 该值：把状态栏区域一并纳入渐变模糊（0..状态栏+56vp）。
+          backgroundStyle: {
+            maskExtraHeight: this.getUIContext().px2vp(this.statusBarHeightPx)
+          } as HdsNavigationBackgroundStyle,
+          contentStyle: {
+            titleStyle: {
+              mainTitleColor: $r('sys.color.font_primary'),
+              subTitleColor: $r('sys.color.font_secondary')
+            },
+            menuStyle: {
+              backgroundColor: Color.Transparent,
+              iconColor: $r('sys.color.icon_primary')
+            }
+          }
+        },
+        scrollEffectStyle: {
+          backgroundStyle: {
+            maskExtraHeight: this.getUIContext().px2vp(this.statusBarHeightPx)
+          } as HdsNavigationBackgroundStyle,
+          contentStyle: {
+            titleStyle: {
+              mainTitleColor: $r('sys.color.font_primary'),
+              subTitleColor: $r('sys.color.font_secondary')
+            },
+            menuStyle: {
+              backgroundColor: Color.Transparent,
+              iconColor: $r('sys.color.icon_primary')
+            }
+          }
+        },
+        systemMaterialEffect: {
+          materialType: hdsMaterial.MaterialType.IMMERSIVE,
+          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+        }
+      },
+      content: {
+        title: { mainTitle: '' }
+      }
+    };
+    return opts;
+  }
+
   private navTitleOptions(): NavigationTitleOptions {
     // 顶带背景由滚动进度驱动的自绘层负责(静止全透明);
     // 这里只保留 STACK 叠加布局,避免系统标题栏材质在静止时留下常驻底色。
@@ -1915,7 +1963,16 @@ struct Index {
             .padding({ left: 16, right: 16 })
             .contentStartOffset(Index.TOP_INSET_VP)
             .onDidScroll((_offset: number, _state: ScrollState): void => {
-              this.updateTopBand(this.deviceScroller);
+              this.updateHdsBand(this.logsScroller);
+            })
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateHdsBand(this.settingsScroller);
+            })
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateHdsBand(this.filesScroller);
+            })
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateHdsBand(this.deviceScroller);
             })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
@@ -1942,9 +1999,6 @@ struct Index {
             .height('100%')
             .padding({ left: 16, right: 16 })
             .contentStartOffset(Index.TOP_INSET_VP)
-            .onDidScroll((_offset: number, _state: ScrollState): void => {
-              this.updateTopBand(this.filesScroller);
-            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1970,9 +2024,6 @@ struct Index {
             .height('100%')
             .padding({ left: 16, right: 16 })
             .contentStartOffset(Index.TOP_INSET_VP)
-            .onDidScroll((_offset: number, _state: ScrollState): void => {
-              this.updateTopBand(this.settingsScroller);
-            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1998,9 +2049,6 @@ struct Index {
             .height('100%')
             .padding({ left: 16, right: 16 })
             .contentStartOffset(Index.TOP_INSET_VP)
-            .onDidScroll((_offset: number, _state: ScrollState): void => {
-              this.updateTopBand(this.logsScroller);
-            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -2045,7 +2093,6 @@ struct Index {
         .width('100%')
         .onChange((index: number) => {
           this.currentTab = index;
-          this.refreshTopBand();
           this.deviceController.deviceSection = this.drawerSectionByTab[index];
           // 平板 Embed：只更新侧栏内容，不改 drawerOpen（收起状态不自动展开）。
           if (this.sideBySide) {
@@ -2062,33 +2109,20 @@ struct Index {
           }
         })
 
-      // TODO(2026-12-06, 用户标记): 顶带分割线问题暂用 C 方案(仅渐变遮罩/无模糊)。
-      // 后续若引入 HDS Navigation 的 IMMERSIVE_GRADIENT_BLUR(需带 HDS 的真机验证),
-      // 再替换为官方渐变模糊;方案对比见 devdocs/ARKTS_GUIDE.md。
-      // 统一顶带：通知栏 + 标题栏作为整体做毛玻璃（上探到屏幕顶，覆盖 0..(状态栏+56vp)），
-      // 顶浓底透；标题文字/按钮由上层 Navigation 覆盖层绘制，不受影响。
-      Column()
-        .width('100%')
-        .height(this.getUIContext().px2vp(this.statusBarHeightPx) + 56)
-        .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
-        .linearGradient({
-          angle: 180,
-          colors: [[$r('app.color.title_scrim'), 0.0], [$r('app.color.title_scrim_end'), 1.0]]
-        })
-        .opacity(this.topBandProgress)
-        .hitTestBehavior(HitTestMode.None)
-
-      // 标题栏下沿渐变过渡带：内容从标题栏下沿平滑淡出（原 HDS gradientMask 的视觉延伸）。
-      Column()
-        .width('100%')
-        .height(64)
-        .linearGradient({
-          angle: 180,
-          colors: [[$r('app.color.title_scrim_end'), 0.0], [Color.Transparent, 1.0]]
-        })
-        .position({ x: 0, y: 56 })
-        .opacity(this.topBandProgress)
-        .hitTestBehavior(HitTestMode.None)
+      // HDS 顶带层：仅标题栏（空内容），由页面 Scroller 驱动 IMMERSIVE_GRADIENT_BLUR；
+      // 内容（Tabs）保持同级且 clip(false)，滚动可绘制到状态栏后面（通知栏连续）。
+      HdsNavigation() {
+      }
+      .hideBackButton(true)
+      .titleMode(HdsNavigationTitleMode.MINI)
+      .mode(NavigationMode.Stack)
+      .bindToScrollable([this.deviceScroller, this.filesScroller, this.settingsScroller, this.logsScroller])
+      .titleBar(this.hdsTitleBarOptions())
+      .width('100%')
+      .height(this.getUIContext().px2vp(this.statusBarHeightPx) + 56)
+      .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
+      .hitTestBehavior(HitTestMode.None)
+      .opacity(this.hdsBandOpacity)
 
       // 标题栏覆盖层：只承载系统标题栏（材质/滚动模糊/两枚按钮），内容为空。
       // 让 Tabs 脱离 Navigation 是为了绕开 Navigation 内部 NavBar/NavBarContent 的
