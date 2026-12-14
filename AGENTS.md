@@ -61,7 +61,7 @@ packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "versio
 
 - **中心仓库**：<https://gitcode.com/Gr1m/kdeconnect-harmony>（GPL-2.0-or-later，2026-09-19 由 GPL-3.0 变更）。**版权署名（2026-09-22 用户指令）**：**暂留占位** `SPDX-FileCopyrightText: 2026 KDE Connect HarmonyOS contributors`（官方产品名 + 移植限定词 + 集体主体，**不落个人**）；**定稿前冻结、不来回改**；正式筹备 KDE 孵化 checklist 时再改为真实作者署名。**已同步（2026-09-15）**：`main` 与本机工程**同根**（初始提交 `8d6c639`），本机开发分支 `dev/zcodeinit` 已 push（首个 push 2026-09-15，`71c7b46..3c34001`），`main` 已推进到与 `dev/zcodeinit` 一致。开发仍在 `dev/zcodeinit`，**提交/推送纪律（2026-10-21 用户指令更新）**：`commit` 与 `push` 统一由总指挥 AtomCode 执行；Omp 不再负责提交/推送。**仍需先确认**的动作：回退/删除他人改动、跨车道合并、改他人在途文件。仓库范围**只有 `kdeconnect-harmony-PreDev/` 工程**（meta/android/kde 参考仓库与根 `docs/` 不入仓库）。
 - **GitHub 镜像（2026-09-15 建）**：<https://github.com/Gr-1m/kdeconnect-harmony>（GPL-2.0-or-later，2026-09-19 由 GPL-3.0 变更）。本机已配置第二远端 **`github`**（SSH；`~/.ssh/config` 需有 `github.com` → `IdentityFile ~/.ssh/github_ed25519`，否则报 `Permission denied (publickey)` —— 2026-09-15 踩过）。该仓库初始只是 `LICENSE` 空壳、与本机历史**无关**，已用 gitcode 侧历史**强推覆盖**（`git push --force github main:main`，`dev/zcodeinit` 一并新推；两分支与 gitcode 指向同一提交）。日常 push 由 AtomCode 执行；两个远端内容应保持一致。
-- **双分支拓扑（2026-10-22 用户裁决，Omp MSG167 转达）**：`main` = **HDS 产品线**（HdsSideBar/HdsNavigation + 0.8.2 功能改动）；`dev/arkts-standard-ui` = **标准 ArkUI 线**（SideBarContainer/去 HDS 迁移）。`NavPrototype.ets` + `main_pages.json` 的 NavPrototype 注册 + `devdocs/DESIGN_NAV_REFACTOR_20261019.md` **只进标准分支，不入 main**；native 修复先落 main、再定期 merge 到 UI 分支；抽屉内容组件按容器无关设计（DrawerContentModel）供两分支复用。分支创建/同步/commit/push 由总指挥 AtomCode 执行，Omp 不操作分支。
+- **双分支拓扑（2026-10-22 用户裁决，Omp MSG167 转达）**：`main` = **HDS 产品线**（HdsSideBar/HdsNavigation + 功能改动）；`dev/arkts-standard-ui` = **标准 ArkUI 线**（已移除 `@kit.UIDesignKit` 依赖，`Index.ets` 使用标准 `SideBarContainer(AUTO)` / `Navigation` / `Tabs.barFloatingStyle` + `uiMaterial.ImmersiveMaterial`）。`NavPrototype.ets` + `main_pages.json` 的 NavPrototype 注册 + `devdocs/DESIGN_NAV_REFACTOR_20261019.md` **只进标准分支，不入 main**；native 修复先落 main、再定期 merge 到 UI 分支；抽屉内容组件按容器无关设计供两分支复用。分支创建/同步/commit/push 由总指挥 AtomCode 执行，Omp 不操作分支。
 - **main 的 C++ 备份分支（2026-11-07 用户指令）**：`backup/main-cpp` 长期保留「最后一份带 C++/BearSSL 原生栈的 main」，供其他开源维护者参考或自建分支；在 `dev/native-rust` 合入 `main` 之前，该分支随 `main` 快进（`tools/sync-main-backup.sh`，本机已装 post-commit/post-merge 钩子，仅 main 触发）；一旦 `main` 不含 `entry/src/main/cpp/net/net_stack.h`（Rust 已并入）即**冻结**。备份分支的推送由 AtomCode 执行；`main` 侧的修改请照常提交，钩子会自动跟随。
 - **本机 CachyOS** 为开发正本，**常规开发循环（改码→构建→ohemu 双端模拟器验证→commit/push）全部在 Linux 端闭环**（2026-10-22 用户指令：不再经 Syncthing 跨机送达、不等待 Win10）；**Win10**（LTSC 21H1，DevEco Studio 26.0.0.821）**仅真机验证时介入**——由总指挥届时下发消息到 Win10 侧 DevEco。**同一文件不要两台机器同时改**。
 - 同步约定：改前先 pull、提交后 push；换行符：Win10 设 `core.autocrlf true`、本机设 `core.autocrlf input`，避免 CRLF diff 噪音。
@@ -86,8 +86,8 @@ packet 以换行分隔的 JSON 字符串发送：`{"id", "type", "body", "versio
 > （在变体根放一个故意语法错的同名 `common/LogStore.ets`，用 `-p module=entry@ohosvariant` 构建**仍然成功** ⇒ 变体根未被采纳）。
 > => 真正的「HDS 在则用 / 不在则退」只有两条路：① **整棵 `ets/` 复制**成变体树（维护成本高，Index 每次改动都要同步）；
 > ② **hvigor 构建任务在 pre-build 做文件替换**（把 `tools/verify-on-ohemu.sh` 的替换自动化进构建，含构建系统风险）。
-> 二者都建议并入「方向 F 双平台支持」评估；当前以 `tools/verify-on-ohemu.sh` 作为可用替代（零构建风险，主线保留 HDS 观感）。
-> **一条命令在 ohemu 上跑 UI**：`tools/verify-on-ohemu.sh`（构建期降级 HDS + 构建/签名/安装/启动/截图/日志取证；`--revert` 还原；**降级态不可提交**——主线保留 HDS 观感）。
+> 二者都建议并入「方向 F 双平台支持」评估；在 `dev/arkts-standard-ui` 分支因已移除 `@kit.UIDesignKit` 依赖，`tools/verify-on-ohemu.sh` 直接构建安装即可，不再对 `Index.ets` 施加降级补丁。
+> **一条命令在 ohemu 上跑 UI**：`tools/verify-on-ohemu.sh`（构建/签名/安装/启动/截图/日志取证）。
 > 另：**改名后签名无需重做材料** —— `tools/sign-debug.sh`（从 SDK 现生成 profile，含 debug `allowed-acls`）
 > 对 `org.kde.kdeconnect` 一次通过：`install bundle successfully.`；随后 `tools/launch-app.sh` 启动成功。
 > （本机 OpenHarmony 目标构建**不可行**：商用 CLT 拒绝该 SDK 布局 —— `The SDK management mode has changed.`）

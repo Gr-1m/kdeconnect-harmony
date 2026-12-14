@@ -911,6 +911,10 @@
     {
       "name": "file_offer_auto_accept",
       "value": "超时自动接收"
+    },
+    {
+      "name": "logs_drawer_hint",
+      "value": "日志在「日志」页查看；清空后不可恢复。"
     }
   ]
 }

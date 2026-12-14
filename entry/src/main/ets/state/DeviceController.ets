@@ -15,6 +15,7 @@ import { Context } from '@kit.AbilityKit';
 import { DeviceItem, RememberedDevice } from '../model/DeviceModels';
 import { TrustedDevice } from '../model/TrustModels';
 import { TrustStore } from '../common/TrustStore';
+import { applyPairedFlag, toRememberedDevices, PairedFlagResult } from '../common/TrustLogic';
 
 @Observed
 export class DeviceController {
@@ -35,6 +36,8 @@ export class DeviceController {
   getPeerCertificate: (deviceId: string) => string = () => '';
   setTrustedCertificate: (deviceId: string, certPem: string) => void = () => {};
   removeTrustedCertificate: (deviceId: string) => void = () => {};
+  /** 信任状态变更（配对/解除配对）后回调：页面刷新侧栏快照与已打开的详情弹窗 */
+  onTrustChanged: (deviceId: string) => void = () => {};
   openPairPrompt: (deviceId: string, deviceName: string, timestamp: number, code: string) => void = () => {};
   connectToPeer: (host: string, port: number) => void = () => {};
   triggerBroadcast: () => void = () => {};
@@ -256,30 +259,16 @@ export class DeviceController {
   }
 
   setPairedFlag(deviceId: string, paired: boolean): void {
-    let changed: boolean = false;
-    this.trustedDevices = this.trustedDevices.map((t: TrustedDevice) => {
-      if (t.id !== deviceId || t.paired === paired) {
-        return t;
-      }
-      changed = true;
-      const next: TrustedDevice = {
-        id: t.id,
-        name: t.name,
-        certPem: t.certPem,
-        pairedAt: paired ? Date.now() : t.pairedAt,
-        paired: paired
-      };
-      return next;
-    });
-    if (!changed) {
+    const res: PairedFlagResult = applyPairedFlag(this.trustedDevices, deviceId, paired, Date.now());
+    if (!res.changed) {
       return;
     }
-    this.rememberedDevices = this.trustedDevices.map((t: TrustedDevice) => {
-      const r: RememberedDevice = { id: t.id, name: t.name, paired: t.paired };
-      return r;
-    });
+    this.trustedDevices = res.trusted;
+    this.rememberedDevices = toRememberedDevices(this.trustedDevices);
     this.persistTrust();
     this.log(`state: ${deviceId} paired=${paired}`);
+    // 单一出口：信任变更必须通知页面刷新 UI 快照（否则抽屉/详情弹窗停在旧状态）。
+    this.onTrustChanged(deviceId);
   }
 
   computePairCode(deviceId: string, timestamp: number): string {
@@ -320,10 +309,7 @@ export class DeviceController {
 
   rehydrateTrust(loaded: TrustedDevice[]): void {
     this.trustedDevices = loaded;
-    this.rememberedDevices = this.trustedDevices.map((t: TrustedDevice) => {
-      const r: RememberedDevice = { id: t.id, name: t.name, paired: t.paired };
-      return r;
-    });
+    this.rememberedDevices = toRememberedDevices(this.trustedDevices);
     this.log(`trust store: ${this.trustedDevices.length} device(s) loaded`);
     this.trustLoaded = true;
     for (const p of this.pendingKnown) {

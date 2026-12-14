@@ -20,6 +20,9 @@ import pluginEventBusTest from './PluginEventBus.test';
 import pluginDefaultsTest from './PluginDefaults.test';
 import contractVersionTest from './ContractVersion.test';
 import kcErrorTest from './KcError.test';
+import layoutLogicTest from './LayoutLogic.test';
+import trustLogicTest from './TrustLogic.test';
+import connectTargetTest from './ConnectTarget.test';
 import eventKindTest from './EventKind.test';
 import shareIntentTest from './ShareIntent.test';
 
@@ -35,6 +38,9 @@ pluginDefaultsTest();
 contractVersionTest();
 kcErrorTest();
 eventKindTest();
+layoutLogicTest();
+trustLogicTest();
+connectTargetTest();
 shareIntentTest();
 
 runAll();

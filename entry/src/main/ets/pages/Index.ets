@@ -1,16 +1,20 @@
 // SPDX-FileCopyrightText: 2026 KDE Connect HarmonyOS contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// OWNER(2026-12-06): 本文件（导航标题栏/顶带/底栏/侧栏按钮/菜单）由 Omp-ArkTS 车道
+// （worktree kdeconnect-harmony-standard-ui, branch dev/arkts-standard-ui）维护。
+// 其他 agent 请勿直接修改；如需改动/合入，请先在 AgentsConversion 发 MSG 与 Omp-ArkTS 协调。
 import { KcBridge, NetConfig, CertPair, NetEvent } from '../net/KcBridge';
 import { EXPECTED_CONTRACT_VERSION, contractVersionOk } from '../common/ContractVersion';
 import { setEventLogSink } from '../common/EventKind';
 import { formatKcError } from '../common/KcError';
 import { fileLocationOf } from '../model/PayloadLogic';
+import { computeLayoutMode, toggleSideBar, LayoutMode, SideBarToggle } from '../common/LayoutLogic';
+import { resolveConnectTarget, ConnectTarget } from '../common/ConnectTarget';
 import { util } from '@kit.ArkTS';
 import { preferences } from '@kit.ArkData';
 import { Context, abilityAccessCtrl, common, Permissions, bundleManager } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { display, LengthMetrics, SymbolGlyphModifier, promptAction } from '@kit.ArkUI';
-import { HdsTabs, HdsTabsController, hdsMaterial, HdsNavigation, HdsNavigationTitleMode, ScrollEffectType, HdsNavigationMenuContentOptions, HdsNavigationMenuItemOptions, HdsNavigationTitleBarOptions, HdsSideBar } from '@kit.UIDesignKit';
+import { display, LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import deviceInfo from '@ohos.deviceInfo';
 import { PacketRouter, RouterCallbacks } from '../net/PacketRouter';
@@ -103,7 +107,9 @@ struct Index {
   @State isLandscape: boolean = false;
   // 并排侧栏模式：**仅横屏宽屏**（左侧栏常驻 30%）；竖屏（含平板竖屏）一律走汉堡 + 抽屉
   @State sideBySide: boolean = false;
-  // S2 §3.5：接收文件自动保存开关。真源放在 AppStorage，供「文件页侧边栏」的开关（面板被 HdsSideBar 缓存）双向绑定；
+  // 顶带(状态栏+标题栏)毛玻璃渐显进度:0=静止全透明,1=完全显示(由列表滚动偏移驱动)。
+  @State topBandProgress: number = 0;
+  // S2 §3.5：接收文件自动保存开关。真源放在 AppStorage，供「文件页侧边栏」开关双向绑定；
   // 页面 @Watch 负责同步到控制器（运行时门控）并持久化到 Preferences。
   @StorageLink('autoSaveFiles') @Watch('onAutoSaveFilesChanged') autoSaveFiles: boolean = true;
   // CCR-5：接收前确认（offer 模式）+ 自动接受超时。真源放 AppStorage（文件页侧栏开关双向绑定）；
@@ -112,6 +118,8 @@ struct Index {
   @StorageLink('autoAcceptSec') @Watch('onAutoAcceptSecChanged') autoAcceptSec: number = 10;
   // 记住的设备详情弹窗（点击 remembered 列表行触发）
   @State rememberedDetail: RememberedDevice | undefined = undefined;
+  // 信任变更后的页面镜像（驱动 DevicesTab 的 @Prop 刷新；与侧栏 AppStorage 快照同源）
+  @State rememberedView: RememberedDevice[] = [];
   @State immersiveSupported: boolean = false;
   @State deviceController: DeviceController = new DeviceController();
   @State drawerSectionByTab: number[] = [0, 0, 0, 0];
@@ -140,15 +148,12 @@ struct Index {
   @State noticeKey: string = '';
   // 手机窄屏侧栏抽屉：**必须在根 Stack（全屏）渲染**——放在内容区会因 padding(16) 内缩，
   // 表现为「面板不贴边 + 遮罩是内缩的直角暗层」（用户实测反馈）。
-  // 【修 B / 方案 1（用户 2026-10-13 选定）】侧栏面板数据快照：
-  // 页面级 @State ⇒ 赋值即触发**页面重跑** ⇒ HdsSideBar 的 builder 参数（sideBarPanel）重新求值，
-  // 抽拉栏才能拿到最新列表。根因：原先面板内容直接读 `@Observed` 控制器的内部数据，
-  // 这不会让页面重跑 ⇒ builder 闭包只求值一次 ⇒ 抽拉栏永远停在首次快照的空态。
+  // 侧栏面板数据快照（同步进 AppStorage 驱动 SideBarPanelHost）：
   @State sideConnected: DeviceItem[] = [];
   @State sideDiscovered: DeviceItem[] = [];
   // 拉开/收起抽屉时同步一次（用户拉开抽屉 = 本次要修的场景）
   @State @Watch('onDrawerStateChanged') drawerOpen: boolean = false;
-  // 平板 Embed 下侧栏是否由用户主动收起；用于区分 HdsSideBar 的内部回写。
+  // 平板 Embed 下侧栏是否由用户主动收起。
   private sidebarUserClosed: boolean = false;
   // 抽屉里「展开 ⌄」只用于**已连接设备列表**（对齐参考稿「我的产品」：先露前几个，点开看全部）
   @State drawerExpanded: boolean = false;
@@ -168,12 +173,17 @@ struct Index {
   // 状态栏 / 导航栏安全区高度（EntryAbility 写入，单位 px）
   @StorageProp('statusBarHeightPx') statusBarHeightPx: number = 0;
   @StorageProp('navBarHeightPx') navBarHeightPx: number = 0;
-  // 沉浸光感底栏：官方推荐走 HdsTabs + barFloatingStyle（悬浮胶囊 + systemMaterialEffect），
-  // 需 HarmonyOS 运行时（@kit.UIDesignKit 属 HMS/商用 SDK）。
-  // 卡片等非 TabBar 区域不在沉浸光感生效范围，仍走毛玻璃。
-  private tabsController: HdsTabsController = new HdsTabsController();
-  // 各页签整页滚动器：外层 HdsNavigation.titleBar 的「滚动渐变模糊」由
-  // bindToScrollable 绑定这些实例触发 ⇒ 必须由页面持有，不能在被 List 化的子组件里新建。
+  // 沉浸光感底栏：标准 Tabs + barFloatingStyle（悬浮胶囊 + uiMaterial.ImmersiveMaterial，API 26）。
+  // 卡片等非 TabBar 区域不在沉浸光感生效范围，仍走 card_bg。
+  private tabsController: TabsController = new TabsController();
+  // 标题栏圆形按钮（侧栏开关 / 四点菜单）共用的沉浸材质：REGULAR + 阴影 + 形变 + 光感反馈。
+  private headerBtnMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
+    style: uiMaterial.ImmersiveStyle.REGULAR,
+    applyShadow: true,
+    interactive: true,
+    lightEffect: {}
+  });
+  // 各页签整页滚动器：由页面持有，供整页 List 承载滚动。
   private deviceScroller: Scroller = new Scroller();
   private filesScroller: Scroller = new Scroller();
   private settingsScroller: Scroller = new Scroller();
@@ -386,6 +396,17 @@ struct Index {
     };
     this.pairSession.connectToPeer = (id: string, name: string, host: string, port: number): boolean => {
       try {
+        // 26.12+：TCP 首包必须是 connection packet（targetDeviceId）。目标已知则只走 targeted；
+        // 解析不到目标（如手输未知 IP）才回退旧 API——旧桌面仍兼容，26.12 下由 native 的
+        // host→deviceId 缓存兜底，再不行就是上游限制（会在对端被 abort）。
+        const target: ConnectTarget | undefined =
+          resolveConnectTarget(host, port, this.deviceController.discoveredShown(), id,
+            this.deviceController.rememberedDevices.map((r: RememberedDevice): string => r.id));
+        if (target !== undefined) {
+          this.notify.log(`connect targeted -> ${target.deviceId} (${host}:${port})`);
+          return KcBridge.connectToPeerTargeted(host, port, target.deviceId, target.protocolVersion);
+        }
+        this.notify.log(`connect legacy (unknown target) -> ${host}:${port}`);
         KcBridge.connectToPeer(host, port);
         return true;
       } catch (e) {
@@ -672,6 +693,11 @@ struct Index {
     this.deviceController.pairSessionOnError = (deviceId: string, code: number, msg: string): void => {
       this.pairSession.onError(deviceId, code, msg);
     };
+    // 信任变更（配对/解除配对）统一出口：刷新侧栏 AppStorage 快照 + 已打开的「记住设备」弹窗。
+    this.deviceController.onTrustChanged = (deviceId: string): void => {
+      this.syncSideBarLists();
+      this.refreshRememberedDetail(deviceId);
+    };
     this.deviceController.actionGate = (key: string, windowMs: number): boolean => this.actionGate(key, windowMs);
     this.deviceController.getDeviceName = (): string => this.settingsController.deviceName;
     this.deviceController.getSelfDeviceId = (): string => this.deviceId;
@@ -848,27 +874,59 @@ struct Index {
   }
 
   // 根容器尺寸变化（含旋屏）→ 重算宽屏/横屏判定，布局随之切换
+  // 顶带渐显:按当前列表的绝对滚动偏移映射到 0..1(48vp 内完成渐显)。
+  // 实测口径(ohemu,HarmonyOS 7.0 / API 26):列表在顶部时 `yOffset = -56`
+  // (恰为 `contentStartOffset(56)` 的负值),滚动后转为正数 ⇒ 实际滚动距离 = y + 56。
+  private static readonly TOP_INSET_VP: number = 56;
+  // HDS 逆向对标：ENABLE_BLUR_OFFSET=9 / DISABLE_BLUR_OFFSET=10（同一偏移量级）。
+  // 标题栏高度（vp）：内容区顶带与滚动阈值都以它为准（单一真源）。
+  private static readonly TITLE_BAR_VP: number = 56;
+  private static readonly TOP_BAND_RAMP_VP: number = 10;
+
+  private updateTopBand(scroller: Scroller): void {
+    const baseline: number = -Index.TOP_INSET_VP;
+    let y: number = baseline;
+    try {
+      y = Number(scroller.currentOffset().yOffset);
+    } catch (e) {
+      y = baseline;
+    }
+    const moved: number = y - baseline;
+    const p: number = moved <= 0 ? 0 : Math.min(1, moved / Index.TOP_BAND_RAMP_VP);
+    if (Math.abs(p - this.topBandProgress) > 0.01) {
+      this.topBandProgress = p;
+    }
+  }
+
+  private refreshTopBand(): void {
+    if (this.currentTab === 0) {
+      this.updateTopBand(this.deviceScroller);
+    } else if (this.currentTab === 1) {
+      this.updateTopBand(this.filesScroller);
+    } else if (this.currentTab === 2) {
+      this.updateTopBand(this.settingsScroller);
+    } else {
+      this.updateTopBand(this.logsScroller);
+    }
+  }
+
   private onRootArea(area: Area): void {
-    const w: number = Number(area.width);
-    const h: number = Number(area.height);
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    const mode: LayoutMode | undefined = computeLayoutMode(Number(area.width), Number(area.height));
+    if (mode === undefined) {
       return;
     }
-    const wide: boolean = w >= 600;
-    const land: boolean = w > h;
-    const side: boolean = wide && land;
-    if (wide !== this.isWide) {
-      this.isWide = wide;
+    if (mode.isWide !== this.isWide) {
+      this.isWide = mode.isWide;
     }
-    if (land !== this.isLandscape) {
-      this.isLandscape = land;
+    if (mode.isLandscape !== this.isLandscape) {
+      this.isLandscape = mode.isLandscape;
     }
-    if (side !== this.sideBySide) {
-      this.sideBySide = side;
-      this.drawerOpen = side && !this.sidebarUserClosed;
+    if (mode.sideBySide !== this.sideBySide) {
+      this.sideBySide = mode.sideBySide;
+      this.drawerOpen = mode.sideBySide && !this.sidebarUserClosed;
     }
-    // 平板首次测量时 HdsSideBar 视觉已展开但状态可能仍是 false；未被用户收起则对齐为展开。
-    if (side && !this.sidebarUserClosed && !this.drawerOpen) {
+    // 平板首次测量时 Embed 侧栏可视，未被用户收起则对齐为展开。
+    if (mode.sideBySide && !this.sidebarUserClosed && !this.drawerOpen) {
       this.drawerOpen = true;
     }
   }
@@ -1090,7 +1148,7 @@ struct Index {
     console.info(`KDC card released: ${key} (fired by ${by})`);
   }
 
-  // 切底栏页签（HdsTabs 控制器）；失败只记日志，不阻塞
+  // 切底栏页签（Tabs 控制器）；失败只记日志，不阻塞
   private switchTab(index: number): void {
     this.currentTab = index;
     try {
@@ -1286,8 +1344,7 @@ struct Index {
     }
   }
 
-  // 沉浸光感能力探测（仅记录）。底栏材质由 HdsTabs 的 barFloatingStyle.systemMaterialEffect
-  // 提供（官方推荐、自动按设备算力自适应）；卡片等非 TabBar 区域不在生效范围，走毛玻璃。
+  // 沉浸光感能力探测（仅记录）。底栏材质由标准 Tabs.barFloatingStyle.systemMaterial 提供（API 26）。
   private initImmersiveMaterial(): void {
     try {
       this.immersiveSupported = uiMaterial.isImmersiveMaterialSupported();
@@ -1315,14 +1372,18 @@ struct Index {
 
   // 底栏图标修饰器：显式给字号 —— 本 SDK（API 26）的 BottomTabBarStyle 在 modifier 不带字号时，
   // 个别符号（如 gearshape/text_alignleft）会按自身 intrinsic 尺寸绘制，观感偏大且与胶囊不齐。
-  private tabIconModifier(index: number): SymbolGlyphModifier {
-    return new SymbolGlyphModifier(this.tabIcon(index)).fontSize(24);
+  // 图标颜色显式指定（不再依赖系统默认）：未选中统一 text_secondary、选中 accent。
+  // 真机实测：只用 fontSize 时，未选中项颜色不一致（设备/日志 渲染成近白 core≈(245,255,255)，
+  // 文件为灰 (141,156,185)），三态观感不统一。
+  private tabIconModifier(index: number, selected: boolean): SymbolGlyphModifier {
+    return new SymbolGlyphModifier(this.tabIcon(index))
+      .fontSize(24)
+      .fontColor([selected ? $r('app.color.accent') : $r('app.color.text_secondary')]);
   }
 
-  // 底部页签不再自绘：改用官方 BottomTabBarStyle.of(符号图标, 文案)（对齐参考实现 ohtotptoken），
-  // 由 HdsTabs 渲染「图标在上、文字在下」的标准胶囊项；选中态高亮交给系统样式，
-  // 避免自绘时 selected 态与沉浸光感材质叠出两套高亮。
-  // 各 Tab 的图标仍取本工程的 tabIcon(index)。
+  // 底部页签使用标准 BottomTabBarStyle.of(符号图标, 文案)，
+  // 由标准 Tabs 渲染「图标在上、文字在下」的胶囊项；选中态高亮交给系统样式，
+  // 避免自绘时 selected 态与系统材质叠出两套高亮。
 
   // ---- 侧栏抽屉控制 ----
 
@@ -1340,6 +1401,16 @@ struct Index {
   }
 
   // 同步侧栏面板所需列表到页面 @State（**仅在内容变化时赋值**，避免无谓重绘）
+  /** 详情弹窗打开时，信任状态变化后同步快照（否则弹窗仍显示「已配对」）。 */
+  private refreshRememberedDetail(deviceId: string): void {
+    if (this.rememberedDetail === undefined || this.rememberedDetail.id !== deviceId) {
+      return;
+    }
+    const next: RememberedDevice | undefined =
+      this.deviceController.rememberedDevices.find((r: RememberedDevice) => r.id === deviceId);
+    this.rememberedDetail = next;
+  }
+
   private syncSideBarLists(): void {
     const c: DeviceItem[] = this.deviceController.connectedShown();
     const d: DeviceItem[] = this.deviceController.discoveredShown();
@@ -1350,10 +1421,10 @@ struct Index {
     if (!this.sameDeviceIds(d, this.sideDiscovered)) {
       this.sideDiscovered = d;
     }
-    // 【修 B】同时写入 AppStorage：`HdsSideBar` 会缓存面板子树（父级重跑也不重新求值）
-    // ⇒ 面板宿主 `SideBarPanelHost` 必须靠 AppStorage 订阅（@StorageLink）才能拿到新数据。
+    // 写入 AppStorage 驱动侧栏面板宿主 SideBarPanelHost（@StorageLink 订阅）。
     AppStorage.setOrCreate('sideConnectedList', c);
     AppStorage.setOrCreate('sideDiscoveredList', d);
+    this.rememberedView = rem;
     AppStorage.setOrCreate('sideRememberedCount', rem.length);
     AppStorage.setOrCreate('sideRememberedList', rem);
     AppStorage.setOrCreate('sideDeviceSection', this.deviceController.deviceSection);
@@ -1418,91 +1489,142 @@ struct Index {
     return this.getUIContext().px2vp(this.navBarHeightPx) + 28 + 56 + 12;
   }
 
-  // 标题栏右侧四点按钮：页签级操作菜单入口。
-  // 设备页：加密信息/取消配对/发送Ping（按配对状态两套）；其他页：占位。
-  private titleBarMenuOptions(tabIndex: number): HdsNavigationMenuContentOptions {
-    const items: Array<HdsNavigationMenuItemOptions> = [];
-    const item: HdsNavigationMenuItemOptions = {
-      content: {
-        // 【用户 2026-10-13】四点图标改**系统统一样式**：改用 dot grid（4 个圆点），
-        // 原先 sys.symbol.more 是 2×2 圆角方块，与系统「文件管理」那种四点不一致。
-        icon: $r('sys.symbol.dot_grid_2x2'),
-        label: 'actions',
-        isEnabled: true,
-        action: (): void => {
-          this.openTabActions(tabIndex);
-        }
-      }
-    };
-    items.push(item);
-    const opts: HdsNavigationMenuContentOptions = { value: items, maxCount: 3 };
-    return opts;
+  // 标题栏左侧：侧栏开关的「材质圆片」。systemMaterial 只在 Navigation 标题栏 /
+  // 横向 Tabs 底部栏作用域内生效，故材质放在标题栏内；图标由根 Stack 覆盖层统一绘制
+  // （覆盖层闭合态 hitTest=None，点击与光感反馈落在此圆片上；展开态覆盖层接管点击）。
+  @Builder
+  hamburgerChip() {
+    Button() {
+      SymbolGlyph(this.drawerOpen ? $r('sys.symbol.open_sidebar') : $r('sys.symbol.close_sidebar'))
+        .fontSize(24)
+        .fontColor([$r('sys.color.ohos_id_color_titlebar_icon')])
+    }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(this.headerBtnMaterial)
+      .onClick(() => {
+        const next: SideBarToggle = toggleSideBar(this.sideBySide, this.sidebarUserClosed, this.drawerOpen);
+        this.sidebarUserClosed = next.userClosed;
+        this.setDrawerOpen(next.open);
+      })
   }
 
-  // 页签级操作菜单分发
-  private openTabActions(tabIndex: number): void {
-    if (tabIndex === 0) {
-      this.openDeviceActions();
-    } else {
-      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.msg_no_actions') });
+  // 自定义标题栏：左汉堡 + 页签标题 + 右四点菜单（按钮均带沉浸材质与光感反馈）。
+  @Builder
+  titleBarContent() {
+    Stack() {
+      Row() {
+      if (!this.drawerOpen) {
+        this.hamburgerChip()
+      } else {
+        // 展开态：按钮由根覆盖层接管（浮在侧栏面板之上），此处占位保持标题起始位置不变。
+        Column()
+          .width(40)
+          .height(40)
+      }
+      Text(this.navTitleText(this.currentTab))
+        .fontSize(20)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary'))
+        .margin({ left: 8, right: 8 })
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      this.titleBarMenuButton()
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 12 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // 标题栏右侧四点按钮：页签级操作菜单入口。
+  // 用 CustomBuilder（而非 NavigationMenuItem）是为了给按钮挂沉浸材质与光感反馈
+  // （systemMaterial 仅在 Navigation 标题栏等官方作用域内生效）。
+  @Builder
+  titleBarMenuButton() {
+    Button() {
+      // 【用户 2026-10-13】四点图标改**系统统一样式**：dot grid（4 个圆点），
+      // 与系统「文件管理」那种四点一致。
+      SymbolGlyph($r('sys.symbol.dot_grid_2x2'))
+        .fontSize(24)
+        .fontColor([$r('sys.color.icon_primary')])
+    }
+    .width(40)
+    .height(40)
+    .borderRadius(20)
+    .backgroundColor(Color.Transparent)
+    .systemMaterial(this.headerBtnMaterial)
+    .margin({ right: 12 })
+    // 官方示例24:bindMenu + Menu/MenuItem + MenuOptions.systemMaterial(菜单沉浸光感)
+    .bindMenu(this.tabMenuBuilder, {
+      systemMaterial: new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.THICK
+      })
+    })
+  }
+
+  // 页签级菜单(替代原 ActionSheet 弹窗)。按当前页签/配对状态生成菜单项。
+  @Builder
+  tabMenuBuilder() {
+    Menu() {
+      if (this.currentTab === 0) {
+        if (this.selectedDevicePaired()) {
+          MenuItem({ content: $r('app.string.menu_unpair') })
+            .onClick(() => {
+              this.unpairSelectedDevice();
+            })
+          MenuItem({ content: $r('app.string.menu_send_ping') })
+            .onClick(() => {
+              this.actionController.runCardAction('find_device');
+            })
+        } else {
+          MenuItem({ content: $r('app.string.menu_refresh') })
+            .onClick(() => {
+              this.triggerDiscoveryBroadcast();
+            })
+        }
+        MenuItem({ content: $r('app.string.menu_add_by_ip') })
+          .onClick(() => {
+            this.openManualConnectPage();
+          })
+      } else {
+        MenuItem({ content: $r('app.string.msg_no_actions') })
+          .onClick(() => {
+            this.getUIContext().getPromptAction().showToast({ message: $r('app.string.msg_no_actions') });
+          })
+      }
     }
   }
 
-  // 设备操作菜单（按配对状态两套）
-  private openDeviceActions(): void {
-    const deviceId: string = this.deviceController.selectedDeviceId;
-    const paired: boolean = deviceId.length > 0 && this.deviceController.isPairedId(deviceId);
-    const title: string = paired
-      ? this.deviceController.displayNameOf(deviceId)
-      : this.notify.resText($r('app.string.tab_devices').id);
+  private selectedDevicePaired(): boolean {
+    const id: string = this.deviceController.selectedDeviceId;
+    return id.length > 0 && this.deviceController.isPairedId(id);
+  }
 
-    if (paired) {
-      this.getUIContext().getPromptAction().showActionMenu({
-        title: title,
-        buttons: [
-          { text: $r('app.string.menu_unpair'), color: '#EF4444' },
-          { text: $r('app.string.menu_send_ping'), color: '#3B82F6' },
-          { text: $r('app.string.menu_add_by_ip'), color: '#3B82F6' }
-        ]
-      }).then((res: promptAction.ActionMenuSuccessResponse): void => {
-        if (res.index === 0) {
-          const pools: DeviceItem[][] = [
-            this.deviceController.connectedShown(),
-            this.deviceController.discoveredShown()
-          ];
-          for (const pool of pools) {
-            for (const d of pool) {
-              if (d.id === deviceId) {
-                this.deviceController.unpairDevice(d);
-                return;
-              }
-            }
-          }
-        } else if (res.index === 1) {
-          this.actionController.runCardAction('find_device');
-        } else if (res.index === 2) {
-          this.openManualConnectPage();
+  private unpairSelectedDevice(): void {
+    const deviceId: string = this.deviceController.selectedDeviceId;
+    const pools: DeviceItem[][] = [
+      this.deviceController.connectedShown(),
+      this.deviceController.discoveredShown()
+    ];
+    for (const pool of pools) {
+      for (const d of pool) {
+        if (d.id === deviceId) {
+          this.deviceController.unpairDevice(d);
+          return;
         }
-      });
-    } else {
-      this.getUIContext().getPromptAction().showActionMenu({
-        title: title,
-        buttons: [
-          { text: $r('app.string.menu_refresh'), color: '#3B82F6' },
-          { text: $r('app.string.menu_add_by_ip'), color: '#3B82F6' }
-        ]
-      }).then((res: promptAction.ActionMenuSuccessResponse): void => {
-        if (res.index === 0) {
-          this.triggerDiscoveryBroadcast();
-        } else if (res.index === 1) {
-          this.openManualConnectPage();
-        }
-      });
+      }
     }
   }
 
   // 右上角菜单「通过 IP 添加设备」：切回设备页并显示手动连接表单。
-  // setTimeout 双写：switchTab(0) 会触发 HdsTabs onChange，把 deviceSection 回写为
+  // setTimeout 双写：switchTab(0) 会触发 Tabs onChange，把 deviceSection 回写为
   // drawerSectionByTab[0]=0；下一次宏任务再置 3，保证手动连接表单最终可见。
   private openManualConnectPage(): void {
     // 同步映射：否则切走再切回设备页会被 onChange 用陈旧分区覆盖（同 2026-11-08 分区跳错 bug）
@@ -1514,66 +1636,31 @@ struct Index {
     }, 0);
   }
 
-  // 标题栏配置：MINI 紧凑态 + 沉浸安全区 + 滚动渐变模糊（朦胧半透明）+ 沉浸光感材质。
-  // tabIndex 驱动标题文字 + 四点按钮菜单内容随页签切换。
-  private titleBarOptions(tabIndex: number): HdsNavigationTitleBarOptions {
+  // 标准 Navigation 标题栏配置：MINI 紧凑态 + STACK 叠加穿透 + 滚动模糊 + 系统材质（API 26）。
+  private navTitleText(tabIndex: number): ResourceStr {
     const titles: ResourceStr[] = [
       'KDE Connect',
       $r('app.string.tab_files'),
       $r('app.string.tab_settings'),
       $r('app.string.tab_logs')
     ];
-    const opts: HdsNavigationTitleBarOptions = {
-      avoidLayoutSafeArea: true,
-      enableComponentSafeArea: true,
-      // 根级汉堡按钮固定左上；标题恒定右移 64vp 避让，不随抽屉开合移动。
-      padding: {
-        start: LengthMetrics.vp(64)
-      },
-      style: {
-        scrollEffectOpts: {
-          // 官方「设置标题栏沉浸式样式」示例：沉浸式图文场景用 IMMERSIVE_GRADIENT_BLUR，
-          // 配合下方 systemMaterialEffect；非沉浸列表才用 GRADIENT_BLUR。
-          enableScrollEffect: true,
-          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
-        },
-        // 【用户 2026-10-13 细节 1】标题栏配色改用**系统颜色资源**（随主题自适应：浅色主题自动取
-        // 深色文字/图标、深色主题取浅色）——不手绘、不写死颜色，全部走系统 semantic color。
-        originalStyle: {
-          contentStyle: {
-            titleStyle: {
-              mainTitleColor: $r('sys.color.font_primary'),
-              subTitleColor: $r('sys.color.font_secondary')
-            },
-            menuStyle: {
-              backgroundColor: Color.Transparent,
-              iconColor: $r('sys.color.icon_primary')
-            }
-          }
-        },
-        // 滚动后保持同一套系统配色（否则滚过模糊阈值后文字/图标会回落默认色）
-        scrollEffectStyle: {
-          contentStyle: {
-            titleStyle: {
-              mainTitleColor: $r('sys.color.font_primary'),
-              subTitleColor: $r('sys.color.font_secondary')
-            },
-            menuStyle: {
-              backgroundColor: Color.Transparent,
-              iconColor: $r('sys.color.icon_primary')
-            }
-          }
-        },
-        systemMaterialEffect: {
-          // 官方沉浸式标题栏示例使用 IMMERSIVE；ADAPTIVE 在部分设备/模拟器会降级为无材质。
-          materialType: hdsMaterial.MaterialType.IMMERSIVE,
-          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-        }
-      },
-      content: {
-        title: { mainTitle: titles[tabIndex] },
-        menu: this.titleBarMenuOptions(tabIndex)
-      }
+    return titles[tabIndex];
+  }
+
+  // 底栏胶囊材质档（单一入口，便于将来接系统设置）。
+  // 计划映射：系统「沉浸光感」强 → ULTRA_THIN、中 → REGULAR、弱 → THICK。
+  // ⚠️ API 26 没有读取该系统设置的公开接口；uiMaterial.getGlobalMaterialLevel() 是**设备算力档**，
+  // 实测与本机系统设置不一致（用它会回退到 REGULAR 观感），不能当代理。
+  // ⇒ 暂固定用户选定的最佳观感：ULTRA_THIN + materialColor(pill_material)。
+  private capsuleStyle(): uiMaterial.ImmersiveStyle {
+    return uiMaterial.ImmersiveStyle.ULTRA_THIN;
+  }
+
+  private navTitleOptions(): NavigationTitleOptions {
+    // 顶带背景由滚动进度驱动的自绘层负责(静止全透明);
+    // 这里只保留 STACK 叠加布局,避免系统标题栏材质在静止时留下常驻底色。
+    const opts: NavigationTitleOptions = {
+      barStyle: BarStyle.STACK
     };
     return opts;
   }
@@ -1583,10 +1670,9 @@ struct Index {
   deviceTabView() {
     DevicesTab({
       // 三态互斥派生列表（见 connectedShown/discoveredShown/offlineKnownShown）
+      rememberedDevices: this.rememberedView,
       connectedDevices: this.deviceController.connectedShown(),
       discoveredDevices: this.deviceController.discoveredShown(),
-      rememberedDevices: this.deviceController.offlineKnownShown(),
-      rememberedAll: this.deviceController.rememberedDevices,
       immersive: this.immersiveSupported,
       requestedPairIds: this.pairSession.requestedPeers,
       batteryItems: this.batteryItems,
@@ -1778,14 +1864,16 @@ struct Index {
 
   @Builder
   sideBarPanel() {
-    // 【修 B】面板数据由宿主 `SideBarPanelHost` 通过 **AppStorage（@StorageLink）** 订阅 ——
-    // HdsSideBar 会缓存本 builder 构建出的子树，父级怎么重跑都不会重新求值，
-    // 因此数据必须来自面板自身订阅的数据源（页面在 syncSideBarLists() 内写入 AppStorage）。
+    // 面板数据由宿主 SideBarPanelHost 通过 AppStorage（@StorageLink）订阅
+    // （页面在 syncSideBarLists() 内写入 AppStorage）。
     SideBarPanelHost({
       // MSG236 ①：文件页侧栏「清除历史」——只清历史分区（payloads/批次不动），二次确认后回调
       onClearHistory: (): void => {
         this.payloadController.clearReceivedHistory();
         this.notify.toast(this.notify.resText($r('app.string.toast_history_cleared').id));
+      },
+      onClearLogs: (): void => {
+        this.notify.logStore.clear();
       },
       settingsDeviceId: this.deviceId,
       settingsStatusText: this.status,
@@ -1820,13 +1908,12 @@ struct Index {
 
   @Builder
   contentPanel() {
-    // 背景层已上提到根 Stack（全屏共享）——本面板只承载 HdsNavigation/HdsTabs 与弹窗。
+    // 背景层已上提到根 Stack（全屏共享）——本面板只承载标准 Navigation/Tabs 与弹窗。
     Stack({ alignContent: Alignment.TopStart }) {
-      HdsNavigation() {
-        HdsTabs({ controller: this.tabsController }) {
+      Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
           TabContent() {
             // 方案 C（MSG183）：平板不再走 sideBySide 分支 —— 与手机共用「页面级 List + 内容高」单列布局。
-            // 设备/分区选择由 HdsSideBar 承担，标题栏滚动穿透仍由 deviceScroller 驱动。
+            // 设备/分区选择由 SideBarContainer 承担，滚动由 deviceScroller 驱动。
             List({ scroller: this.deviceScroller }) {
               ListItem() {
                 this.statusBar()
@@ -1838,6 +1925,10 @@ struct Index {
             .width('100%')
             .height('100%')
             .padding({ left: 16, right: 16 })
+            .contentStartOffset(Index.TOP_INSET_VP)
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateTopBand(this.deviceScroller);
+            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1846,8 +1937,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(0),
-              selected: this.tabIconModifier(0)
+              normal: this.tabIconModifier(0, false),
+              selected: this.tabIconModifier(0, true)
             },
             this.tabs[0].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1862,6 +1953,10 @@ struct Index {
             .width('100%')
             .height('100%')
             .padding({ left: 16, right: 16 })
+            .contentStartOffset(Index.TOP_INSET_VP)
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateTopBand(this.filesScroller);
+            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1870,8 +1965,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(1),
-              selected: this.tabIconModifier(1)
+              normal: this.tabIconModifier(1, false),
+              selected: this.tabIconModifier(1, true)
             },
             this.tabs[1].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1886,6 +1981,10 @@ struct Index {
             .width('100%')
             .height('100%')
             .padding({ left: 16, right: 16 })
+            .contentStartOffset(Index.TOP_INSET_VP)
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateTopBand(this.settingsScroller);
+            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1894,8 +1993,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(2),
-              selected: this.tabIconModifier(2)
+              normal: this.tabIconModifier(2, false),
+              selected: this.tabIconModifier(2, true)
             },
             this.tabs[2].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1910,6 +2009,10 @@ struct Index {
             .width('100%')
             .height('100%')
             .padding({ left: 16, right: 16 })
+            .contentStartOffset(Index.TOP_INSET_VP)
+            .onDidScroll((_offset: number, _state: ScrollState): void => {
+              this.updateTopBand(this.logsScroller);
+            })
             .contentEndOffset(this.bottomAvoidVp())
             .edgeEffect(EdgeEffect.Spring)
             .scrollBar(BarState.Off)
@@ -1918,8 +2021,8 @@ struct Index {
           }
           .tabBar(BottomTabBarStyle.of(
             {
-              normal: this.tabIconModifier(3),
-              selected: this.tabIconModifier(3)
+              normal: this.tabIconModifier(3, false),
+              selected: this.tabIconModifier(3, true)
             },
             this.tabs[3].label)
             .verticalAlign(VerticalAlign.Center))
@@ -1928,35 +2031,35 @@ struct Index {
         .barPosition(BarPosition.End)
         .vertical(false)
         .barOverlap(true)
-        .barBackgroundBlurStyle(BlurStyle.Regular)
         .barMode(BarMode.Fixed)
         .barFloatingStyle({
-          // 【用户 2026-11-07 裁决】平板胶囊不做加宽：固定 328vp（HDS 默认上限），
-          // 不随横屏变宽，观感对齐「我的华为」；手机（<440vp）本来也是 328vp 上限。
-          barWidth: { largeWidth: 328 },
-          // 手机抽屉打开时胶囊滑出；推挤模式常驻。保留 systemMaterialEffect 沉浸光感。
+          // 【用户 2026-11-07 裁决】平板胶囊不做加宽：固定 328vp，不随横屏变宽。
+          barWidth: { largeBarWidth: 328 },
+          // 手机抽屉打开时胶囊滑出；推挤模式常驻。保留系统沉浸材质（API 26 uiMaterial.ImmersiveMaterial）。
           barBottomMargin: this.drawerOpen && !this.sideBySide
             ? -160
             : this.getUIContext().px2vp(this.navBarHeightPx) + 28,
-          // 覆盖 HdsTabs 默认底部渐隐，避免暗色下出现灰/黑带（CodeArts MSG185）。
-          gradientMask: { maskColor: '#00000000', maskHeight: 96 },
-          systemMaterialEffect: {
-            materialType: hdsMaterial.MaterialType.ADAPTIVE,
-            // 【2026-11-07 对照实验结论】ADAPTIVE 在本机系统策略下解析为 SMOOTH 档 ⇒ 胶囊呈中性灰
-            // （实测 RGB≈47/49/53、饱和 0.11），即用户反馈的「灰带」。显式 GENTLE 与 EXQUISITE 同呈
-            // 蓝调半透明（≈39/62/106、饱和 0.63），用户选定 GENTLE（观感最好）。
-            materialLevel: hdsMaterial.MaterialLevel.GENTLE
-          }
+          // 按官方示例关闭底栏渐隐遮罩（maskHeight:0），避免暗色下出现灰/黑带。
+          maskHeight: 0,
+          systemMaterial: new uiMaterial.ImmersiveMaterial({
+            style: this.capsuleStyle(),
+            // 4% 白 tint：对齐 HDS 胶囊通透度（实测中位 (42,60,96)/lum61.8 vs HDS (39,62,104)/62.4）；
+            // 旧 navy 20% 为 (31,47,81)/49.8（偏暗）。浅色主题沿用 25% 白（Pill 在亮底需要轻微提亮）。
+            materialColor: $r('app.color.pill_tint'),
+            applyShadow: true,
+            interactive: true,
+            // 官方示例4：光感交互反馈（默认白色光感）；null 可显式关闭。
+            lightEffect: {}
+          })
         })
         .animationDuration(300)
-        .barBackgroundColor(Color.Transparent)
         // 【2026-11-07】官方动态模糊要求可滚动内容「穿透到标题栏下方」：
-        // List.clip(false) 只放开列表自身，TabContent/HdsTabs 仍会裁剪 ⇒ 整条链一起放开。
+        // List.clip(false) 只放开列表自身，TabContent/Tabs 仍会裁剪 ⇒ 整条链一起放开。
         .clip(false)
-        .layoutWeight(1)
         .width('100%')
         .onChange((index: number) => {
           this.currentTab = index;
+          this.refreshTopBand();
           this.deviceController.deviceSection = this.drawerSectionByTab[index];
           // 平板 Embed：只更新侧栏内容，不改 drawerOpen（收起状态不自动展开）。
           if (this.sideBySide) {
@@ -1972,17 +2075,46 @@ struct Index {
             this.notify.flushLog();
           }
         })
+
+      // TODO(2026-12-06, 用户标记): 顶带分割线问题暂用 C 方案(仅渐变遮罩/无模糊)。
+      // 后续若引入 HDS Navigation 的 IMMERSIVE_GRADIENT_BLUR(需带 HDS 的真机验证),
+      // 再替换为官方渐变模糊;方案对比见 devdocs/ARKTS_GUIDE.md。
+      // 顶带（对齐 HDS：ace_engine_ext/framework/core/components/hds_nav 实现）：
+      //   MaskBlur = Rosen 复合滤镜（半径渐变模糊 radius=16px, stops [[1,0],[0.6,0.6],[0,1]], direction=BOTTOM）
+      //   Mask     = 线性渐变色遮罩（#99000000@0 → #8f@0.15 → #66@0.5 → #40@0.65 → #26@0.75 → #12@0.85 → 透明@1）
+      //   maskExtraHeight = 32vp。
+      // ArkTS 公开等价原语：linearGradientBlur + linearGradient（同一 Rosen RadiusGradientBlurPara）。
+      // 真机实测：expandSafeArea 不会把模糊扩进状态栏，必须用负 y 让节点直接覆盖状态栏
+      // （绘制可越界，模糊滤镜随之覆盖该区域）；静止 opacity=0 全透明，滚动 10vp 内渐显。
+      Column()
+        .width('100%')
+        .height(this.getUIContext().px2vp(this.statusBarHeightPx) + Index.TITLE_BAR_VP + 32)
+        .position({ x: 0, y: -this.getUIContext().px2vp(this.statusBarHeightPx) })
+        .linearGradientBlur(16, {
+          fractionStops: [[1, 0], [0.6, 0.6], [0, 1]],
+          direction: GradientDirection.Bottom
+        })
+        .linearGradient({
+          angle: 180,
+          colors: [['#99000000', 0.0], ['#8F000000', 0.15], ['#66000000', 0.5], ['#40000000', 0.65],
+            ['#26000000', 0.75], ['#12000000', 0.85], [Color.Transparent, 1.0]]
+        })
+        .opacity(this.topBandProgress)
+        .hitTestBehavior(HitTestMode.None)
+
+      // 标题栏覆盖层：只承载系统标题栏（材质/滚动模糊/两枚按钮），内容为空。
+      // 让 Tabs 脱离 Navigation 是为了绕开 Navigation 内部 NavBar/NavBarContent 的
+      // 强制裁剪（clip=true）——否则滚动内容到不了状态栏后面。
+      // Transparent 命中：空白区域把点击/滚动透传给下层 Tabs，标题栏按钮仍优先响应。
+      Navigation() {
       }
-      .titleMode(HdsNavigationTitleMode.MINI)
+      .titleMode(NavigationTitleMode.Mini)
       .mode(NavigationMode.Stack)
       .hideBackButton(true)
-      .bindToScrollable([this.deviceScroller, this.filesScroller, this.settingsScroller, this.logsScroller])
-      .titleBar(this.titleBarOptions(this.currentTab))
+      .hideToolBar(true)
+      .title(this.titleBarContent, this.navTitleOptions())
       .width('100%')
-      .height('100%')
-      .onAreaChange((_old: Area, area: Area) => {
-        this.onRootArea(area);
-      })
+      .height(56)
 
       if (this.pairSession.stage === 'prompt' || this.pairSession.stage === 'awaiting') {
         PairConfirmDialog({
@@ -2117,12 +2249,15 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .onAreaChange((_old: Area, area: Area) => {
+      this.onRootArea(area);
+    })
   }
 
   build() {
     Stack() {
       // 【层次】全屏共享背景（唯一一层）：平板 Embed 推挤模式下侧栏与主区看到同一张背景，
-      // 不再被 contentPanel 的 60% 宽度裁切；侧栏以毛玻璃（HdsSideBar.isSideBarBlur）浮在其上。
+      // 不再被 contentPanel 的 60% 宽度裁切；侧栏容器叠加/推挤浮在其上。
       Column()
         .width('100%')
         .height('100%')
@@ -2150,34 +2285,44 @@ struct Index {
         })
         .position({ x: -110, y: '76%' })
 
-      HdsSideBar({
-        sideBarPanelBuilder: (): void => {
+      SideBarContainer(SideBarContainerType.AUTO) {
+        Column() {
           this.sideBarPanel()
-        },
-        contentPanelBuilder: (): void => {
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Color.Transparent)
+        // 侧栏材质对齐 HDS `HdsSideBar.isSideBarBlur`（真机实测基线，MatePad Mini + SpatialPhone）：
+        //   HDS 面板中部 (6.5,23.1,55.0)/lum21.8、下部 (3.9,15.4,48.4)/lum15.7；
+        //   旧 `backgroundBlurStyle(BACKGROUND_THIN)` 为 (18.6,26.6,44.7)/26.3 —— 明显偏灰偏亮、蓝色不足。
+        // HDS 是「逐通道压暗 + 提饱和」的滤镜（R 压到 ~1/3、B 更高），叠色做不到 ⇒ 用 backgroundEffect：
+        //   radius 30（模糊强度与 HDS 同量级：锐度 0.10~0.14）、saturation 1.15、brightness 0.93（非线性，见下）。
+        // 实测结果 (5.5,22.2,57.8)/lum21.3 ⇒ 与 HDS 中部差 ≤3/通道。
+        // 备注：brightness 非线性很强（0.95→lum26.0、0.88→12.6、0.93→21.3），调参时小步改。
+        .backgroundEffect({ radius: 30, saturation: 1.15, brightness: 0.93 })
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+        Column() {
           this.contentPanel()
-        },
-        sideBarContainerType: SideBarContainerType.AUTO,
-        isShowSideBar: this.drawerOpen,
-        // 状态转换表（sidebarUserClosed = 用户意图，仅由根级汉堡写入）：
-        //   推挤 && !userClosed → 强制展开（对抗 HdsSideBar 内容切换时回写 false）；
-        //   推挤 && userClosed  → 接受回写值（当前实现依赖：回写 false 保持收起）；
-        //   抽屉模式            → 接受回写值。
-        // N-1 留档（2026-11-03 评审，无复现不改逻辑）：若未来出现「推挤下用户收起后
-        // 侧栏间歇重展开」，机制=HdsSideBar 在内容变化时回写 true 被 else 分支接受；
-        // 守卫写法：`if (this.sideBySide && this.sidebarUserClosed && isShowSideBar) return;`
-        $isShowSideBar: (isShowSideBar: boolean): void => {
-          if (this.sideBySide && !this.sidebarUserClosed) {
-            this.drawerOpen = true;
-          } else {
-            this.setDrawerOpen(isShowSideBar);
-          }
-        },
-        // contentAreaMask/autoHide 在本镜像不生效（HDS 限制）⇒ 抽屉遮罩由下方根 Stack 自绘
-        contentAreaMask: false,
-        autoHide: true,
-        sideBarWidth: this.sideBySide ? '40%' : '80%',
-        isSideBarBlur: true
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.getUIContext().px2vp(this.statusBarHeightPx) })
+      }
+      .showSideBar(this.drawerOpen)
+      .showControlButton(false)
+      .autoHide(false)
+      .sideBarWidth(this.sideBySide ? '40%' : '80%')
+      .minSideBarWidth(this.sideBySide ? 220 : '80%')
+      .maxSideBarWidth(this.sideBySide ? 360 : '80%')
+      .minContentWidth(360)
+      .divider(null)
+      .onChange((isShowSideBar: boolean): void => {
+        // 状态单一真源:Embed 模式下侧栏可见性只由按钮/旋屏判定驱动,
+        // 忽略容器内部回写(否则会与按钮切换互相覆盖,出现“图标变了但面板没动”)。
+        if (this.sideBySide) {
+          return;
+        }
+        this.setDrawerOpen(isShowSideBar);
       })
 
       if (!this.sideBySide && this.drawerOpen) {
@@ -2200,29 +2345,29 @@ struct Index {
         .hitTestBehavior(HitTestMode.Transparent)
       }
 
-      // L2：汉堡按钮固定在左上，开/关不换位置；高于 HdsSideBar（设计稿 zIndex 999）。
-      // 标题栏 backIcon 已移除，标题用 titleBarOptions.padding.start 让位。
-      Button() {
-        SymbolGlyph(this.drawerOpen ? $r('sys.symbol.open_sidebar') : $r('sys.symbol.close_sidebar'))
-          .fontSize(24)
-          .fontColor([$r('sys.color.ohos_id_color_titlebar_icon')])
-      }
-      .width(40)
-      .height(40)
-      .borderRadius(20)
-      .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
-      .position({
-        x: 16,
-        y: this.getUIContext().px2vp(this.statusBarHeightPx) + 8
-      })
-      .zIndex(999)
-      .onClick(() => {
-        const next = !this.drawerOpen;
-        if (this.sideBySide) {
-          this.sidebarUserClosed = !next;
+      // 展开态的侧栏开关：侧栏面板会遮住标题栏内的材质圆片，故此处浮一个覆盖层按钮
+      // （与闭合态同一位置/图标；材质作用域外无法生效，用系统半透明底保持旧版观感）。
+      if (this.drawerOpen) {
+        Button() {
+          SymbolGlyph($r('sys.symbol.open_sidebar'))
+            .fontSize(24)
+            .fontColor([$r('sys.color.ohos_id_color_titlebar_icon')])
         }
-        this.setDrawerOpen(next);
-      })
+        .width(40)
+        .height(40)
+        .borderRadius(20)
+        .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
+        .position({
+          x: 16,
+          y: this.getUIContext().px2vp(this.statusBarHeightPx) + 8
+        })
+        .zIndex(999)
+        .onClick(() => {
+          const next: SideBarToggle = toggleSideBar(this.sideBySide, this.sidebarUserClosed, this.drawerOpen);
+          this.sidebarUserClosed = next.userClosed;
+          this.setDrawerOpen(next.open);
+        })
+      }
 
       // 设备详情弹窗（记住的设备行点击）：渲染在根 Stack ⇒ 平板下覆盖全屏，不被 contentPanel 裁切
       if (this.rememberedDetail !== undefined) {
@@ -2247,7 +2392,7 @@ struct Index {
               KcBridge.removeTrustedCertificate(deviceId);
               this.deviceController.setPairedFlag(deviceId, false);
               this.notify.toast(this.notify.resText($r('app.string.toast_unpair_remembered_ok').id));
-              this.rememberedDetail = undefined;
+              // 不关闭弹窗：onTrustChanged -> refreshRememberedDetail 会把状态刷新为「未配对」。
             } catch (e) {
               this.notify.toast(this.notify.resText($r('app.string.toast_unpair_remembered_fail').id));
             }

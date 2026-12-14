@@ -931,6 +931,10 @@
     {
       "name": "file_offer_auto_accept",
       "value": "Auto-accept after"
+    },
+    {
+      "name": "logs_drawer_hint",
+      "value": "View or clear logs on the Logs tab. Clearing cannot be undone."
     }
   ]
 }

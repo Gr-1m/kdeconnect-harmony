@@ -56,6 +56,34 @@ export const EVENT_KIND_TO_TYPE: Map<number, string> = new Map<number, string>([
   [17, 'error']
 ]);
 
+/**
+ * kind 通道的实参归一化。
+ *
+ * 冻结契约声明回调为 `(kind: number, eventJson: string)`；但 napi-rs 把
+ * `(u32, String)` 元组作为**单个数组实参**投递（运行时实测，2026-12-06）⇒
+ * 这里统一成 `{kind, json}`，两个形态都接受。形状不可识别时返回 undefined（调用方丢弃并留痕）。
+ */
+export interface KindEventArgs {
+  kind: number;
+  json: string;
+}
+
+export function normalizeKindArgs(kindArg: number, jsonArg: string | undefined): KindEventArgs | undefined {
+  if (jsonArg !== undefined && jsonArg !== null) {
+    return { kind: kindArg, json: jsonArg };
+  }
+  // 单数组实参形态：[kind, json]（napi-rs 元组）
+  const pair: Array<number | string> = kindArg as Object as Array<number | string>;
+  if (!Array.isArray(pair) || pair.length < 2) {
+    return undefined;
+  }
+  const k: number = Number(pair[0]);
+  if (!Number.isFinite(k)) {
+    return undefined;
+  }
+  return { kind: k, json: String(pair[1]) };
+}
+
 /** LogStore 出口（由页面注入；缺省只写宿主 console） */
 let logSink: (msg: string) => void = (msg: string): void => {
   console.warn(msg);

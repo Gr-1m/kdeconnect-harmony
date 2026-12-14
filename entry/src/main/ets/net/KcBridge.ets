@@ -18,7 +18,7 @@
 import native from 'libkdeconnect_napi.so';
 import { NetConfig, CertPair, NetEvent } from 'libkdeconnect_napi.so';
 // B-1：kind→NetEvent 单映射表（纯逻辑；门禁 tools/check-event-kinds.py）
-import { decodeEvent } from '../common/EventKind';
+import { decodeEvent, normalizeKindArgs, KindEventArgs } from '../common/EventKind';
 
 // 类型再导出：其余文件从这里取类型，不再直接 import .so
 export { NetConfig, CertPair, NetEvent };
@@ -75,6 +75,20 @@ export class KcBridge {
     probeNative('connectToPeer', (): void => {
       native.connectToPeer(host, port);
     });
+  }
+
+  /**
+   * 显式目标连接（KDE 26.12+ 首包要求 targetDeviceId/targetProtocolVersion）。
+   * 运行期探测：native 未提供该导出时返回 false（调用方可回退旧 API）。
+   */
+  static connectToPeerTargeted(host: string, port: number, targetDeviceId: string,
+    targetProtocolVersion: number): boolean {
+    try {
+      return probeNative('connectToPeerTargeted', (): boolean =>
+        native.connectToPeerTargeted(host, port, targetDeviceId, targetProtocolVersion));
+    } catch (e) {
+      return false;
+    }
   }
 
   static disconnect(deviceId: string): void {
@@ -275,26 +289,14 @@ export class KcBridge {
    */
   static setOnEvent(cb: (kind: number, eventJson: string) => void): void {
     probeNative('setOnEvent', (): void => {
-      // napi-ohos 的 ToNapiValue 把 (u32, String) 元组转成**单个 JS 数组**（array.rs impl_tuples），
-      // 运行期 native 回调首参实为 [kind, json]、第二参 undefined —— 直接透传 cb 会让
-      // decodeEvent 拿到数组 kind，EVENT_KIND_TO_TYPE.get(array) 恒 undefined ⇒ 全部事件被按
-      // "no internal event mapped" 丢弃（2026-12-06 真机实证：LogStore "native event dropped:
-      // kind=15,{...}"，connected/pairing/packet 无一到达控制器）。此处解构兼容，对外
-      // cb(kind, json) 契约不变；若 napi 将来改为双参投递，首分支自动接管。
-      native.setOnEvent((kind: number | object, json: string | undefined): void => {
-        let k: number = 0;
-        let j: string = '';
-        if (typeof kind === 'number' && typeof json === 'string') {
-          k = kind;
-          j = json;
-        } else if (kind instanceof Array) {
-          const arr: Array<Object> = kind as Array<Object>;
-          k = arr[0] as number;
-          j = arr.length > 1 ? arr[1] as string : '';
-        } else {
-          return;
+      // ⚠️ 运行时实测：napi-rs 把 `(kind: u32, eventJson: String)` 元组作为**单个数组实参**
+      // 投递给 JS 回调（而冻结契约声明为两个实参）⇒ 这里归一化，否则上层拿到
+      // kind=[15,"{...}"]、json=undefined，decodeEvent 查表必然失败并丢弃所有事件。
+      native.setOnEvent((kind: number, eventJson: string): void => {
+        const args: KindEventArgs | undefined = normalizeKindArgs(kind, eventJson);
+        if (args !== undefined) {
+          cb(args.kind, args.json);
         }
-        cb(k, j);
       });
     });
   }

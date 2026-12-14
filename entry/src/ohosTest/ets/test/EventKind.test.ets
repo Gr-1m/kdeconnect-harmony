@@ -5,7 +5,8 @@
 // 契约漂移由 `tools/check-event-kinds.py`（run.sh 门禁）核对；用例按 native `net_event_json` 的真实字段构造。
 import { describe, it, expect } from '@ohos/hypium';
 import {
-  EVENT_KIND_NAMES, EVENT_KIND_TO_TYPE, decodeEvent, setEventLogSink, droppedEvents
+  EVENT_KIND_NAMES, EVENT_KIND_TO_TYPE, decodeEvent, setEventLogSink, droppedEvents,
+  normalizeKindArgs, KindEventArgs
 } from '../../../main/ets/common/EventKind';
 import { NetEvent } from '../../../main/ets/common/EventShapes';
 
@@ -82,6 +83,41 @@ export default function eventKindTest(): void {
       expect(seen.some((l: string): boolean => l.includes('type mismatch'))).assertTrue();
       expect(seen.some((l: string): boolean => l.includes('no internal event mapped'))).assertTrue();
       expect(droppedEvents.size > 0).assertTrue();
+    });
+
+    // 2026-12-06 回归：napi-rs 把 (u32, String) 元组作为**单个数组实参**投递。
+    // 旧代码按两实参解析 ⇒ kind=[15,'{...}'] / json=undefined ⇒ 全部事件被丢弃（真机实测）。
+    it('TestEventKind_normalizeTupleArrayAsSingleArg', 0, () => {
+      const connectedJson: string =
+        '{"type":"connected","deviceId":"d1","deviceName":"PC","role":"server"}';
+      const tuple: Array<number | string> = [15, connectedJson];
+      const args: KindEventArgs | undefined = normalizeKindArgs(tuple as Object as number, undefined);
+      expect(args !== undefined).assertTrue();
+      expect(args?.kind).assertEqual(15);
+      expect(args?.json).assertEqual(connectedJson);
+      // 归一化后必须能解码成 connected（旧实现此链断裂）
+      const decoded: NetEvent | undefined = decodeEvent(args?.kind ?? -1, args?.json ?? '');
+      expect(decoded?.type).assertEqual('connected');
+      expect(decoded?.deviceName).assertEqual('PC');
+    });
+
+    it('TestEventKind_normalizeTwoArgPassthrough', 0, () => {
+      const json: string = '{"type":"disconnected","deviceId":"d2"}';
+      const args: KindEventArgs | undefined = normalizeKindArgs(16, json);
+      expect(args?.kind).assertEqual(16);
+      expect(args?.json).assertEqual(json);
+      expect(decodeEvent(args?.kind ?? -1, args?.json ?? '')?.type).assertEqual('disconnected');
+    });
+
+    it('TestEventKind_normalizeRejectsUnusableShapes', 0, () => {
+      // 只有 kind、没有 json：不可用
+      expect(normalizeKindArgs(15, undefined) === undefined).assertTrue();
+      // 数组长度不足
+      const shortPair: Array<number | string> = [15];
+      expect(normalizeKindArgs(shortPair as Object as number, undefined) === undefined).assertTrue();
+      // 首元素非数字
+      const badKind: Array<number | string> = ['abc', '{}'];
+      expect(normalizeKindArgs(badKind as Object as number, undefined) === undefined).assertTrue();
     });
   });
 }

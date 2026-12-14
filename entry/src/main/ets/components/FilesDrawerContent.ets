@@ -6,7 +6,7 @@ import { OptionPill } from './OptionPill';
 @Component
 export struct FilesDrawerContent {
   @StorageProp('statusBarHeightPx') statusBarHeightPx: number = 0;
-  // S2 §3.5：接收文件自动保存开关（由页面写入 AppStorage，面板被 HdsSideBar 缓存也不会失联）
+  // S2 §3.5：接收文件自动保存开关（由页面写入 AppStorage，面板与页面共用状态）
   @StorageLink('autoSaveFiles') autoSaveFiles: boolean = true;
   // CCR-5：接收前确认（offer 模式）+ 自动接受超时；页面 @Watch 负责持久化并调用 native
   @StorageLink('offerMode') offerMode: boolean = false;

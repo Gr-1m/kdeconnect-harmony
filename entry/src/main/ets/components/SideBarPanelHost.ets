@@ -4,6 +4,7 @@ import { DeviceItem, RememberedDevice } from '../model/DeviceModels';
 import { DrawerOverlay } from './DrawerOverlay';
 import { FilesDrawerContent } from './FilesDrawerContent';
 import { SettingsDrawerContent } from './SettingsDrawerContent';
+import { LogsDrawerContent } from './LogsDrawerContent';
 
 @Component
 export struct SideBarPanelHost {
@@ -23,6 +24,7 @@ export struct SideBarPanelHost {
   @Link drawerExpanded: boolean;
   onClose: () => void = () => {};
   onClearHistory: () => void = () => {};
+  onClearLogs: () => void = () => {};
   onOpenDevice: (d: DeviceItem) => void = (_d: DeviceItem) => {};
   onPairRequest: (d: DeviceItem) => void = (_d: DeviceItem) => {};
   onPickSection: (index: number) => void = (_i: number) => {};
@@ -70,21 +72,11 @@ export struct SideBarPanelHost {
         }
       })
     } else {
-      Column() {
-        Row() {
-          Text('KDE Connect')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .margin({ left: 48 })
+      LogsDrawerContent({
+        onClearLogs: (): void => {
+          this.onClearLogs();
         }
-        .width('100%')
-        .margin({ bottom: 4 })
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ left: 16, right: 16, top: 16 })
-      .alignItems(HorizontalAlign.Start)
+      })
     }
   }
 }

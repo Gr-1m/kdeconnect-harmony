@@ -95,6 +95,15 @@
 
 > 教训：**跨目录取证必须逐字读源**；**计数器/命名的字面含义不能替代语义确认**。
 
+## KI-3 【后续补丁·非阻塞】系统通知缺少 WantAgent ⇒ 点击不回到应用内设备详情
+
+- **来源**：CodeArts MSG268 评审 P2-1；AtomCode MSG296 §3 裁决「本批不修，登记为后续补丁」。
+- **代码位置**：`entry/src/main/ets/common/PeerNotificationPublisher.ets`（`publish`，约 :74-84）
+  发布通知时未附 `WantAgent`。
+- **期望行为**（DESIGN_SYSTEM_SHARE / 通知同步设计 §3 N2）：点击系统通知应回到 App 并打开对应设备详情。
+- **现状影响**：仅影响「点击通知的跳转」，通知展示/取消功能正常（P2，不阻塞）。
+- **归属**：Omp-ArkTS（ets/**）。修时补 WantAgent + 一条宿主可测的 `wantAgentInfo` 构造纯函数用例。
+
 ---
 
 ## 附：非本项目问题（避免误判）
